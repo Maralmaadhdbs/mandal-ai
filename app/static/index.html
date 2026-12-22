@@ -3,33 +3,43 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
-<title>Мандал даатгалын AI зөвлөх</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%231a2b6d'/><path d='M8 10h16v10H15l-5 4v-4H8z' fill='white'/></svg>">
+<meta name="color-scheme" content="dark">
+<title>Мандал даатгалын AI туслах</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%232d50e0'/><path d='M8 10h16v10H15l-5 4v-4H8z' fill='white'/></svg>">
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="home">
 <aside id="side" aria-label="Чатын түүх">
-  <div class="brand"><strong>Мандал даатгал</strong><span>AI зөвлөх, туршилтын хувилбар</span></div>
+  <div class="brand"><img src="/static/img/logo.webp" alt="" width="76" height="50"><strong>Мандал<br>Даатгал</strong>
+    <button id="fold" class="round" type="button" aria-label="Чатын түүхийг хаах" title="Хаах"><svg viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></svg></button></div>
   <button id="new" type="button"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Шинэ чат</button>
+  <h2><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Сүүлийн чат</h2>
   <nav id="list"></nav>
-  <div class="keep"><span>Чатууд зөвхөн энэ хөтөчид хадгалагдана.</span><button id="clear" type="button" hidden>Бүгдийг устгах</button></div>
+  <div class="trust"><svg viewBox="0 0 24 24"><path d="M12 2.5 4 5.5V11c0 5 3.4 8.7 8 10.5 4.600-1.800 8-5.500 8-10.500V5.500zM8.500 12l2.500 2.500 4.500-5"/></svg><span>Итгэлтэй даатгал.<br>Таны төлөө.</span></div>
 </aside>
 <div id="shade" hidden></div>
 <div id="page">
-  <header><button id="menu" type="button" aria-label="Чатын түүх нээх" aria-expanded="false" aria-controls="side"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button><h1 id="title">Шинэ чат</h1></header>
+  <header><button id="menu" class="round" type="button" aria-label="Чатын түүх нээх" title="Чатын түүх" aria-controls="side"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h10"/></svg></button><h1 id="title">Шинэ чат</h1></header>
   <main><div id="log" aria-live="polite"></div></main>
   <footer>
     <div id="vnote" role="alert" hidden></div>
     <div id="voice" hidden><span id="vdot"></span><span id="vtext" role="status"></span><button id="vskip" type="button" hidden>Таслах</button><button id="vstop" type="button">Дуусгах</button></div>
     <form id="f">
-      <textarea id="q" rows="1" maxlength="2000" placeholder="Асуултаа бичээрэй" aria-label="Асуулт"></textarea>
-      <button id="mic" type="button" hidden><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>Ярих</button>
-      <button id="send" aria-label="Илгээх" title="Илгээх"><svg viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+      <textarea id="q" rows="1" maxlength="2000" placeholder="Мандал AI-аас асуух зүйлээ бичнэ үү…" aria-label="Асуулт"></textarea>
+      <button id="mic" type="button" aria-label="Дуугаар ярих" title="Дуугаар ярих" hidden><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+      <button id="send" aria-label="Илгээх" title="Илгээх"><svg class="solid" viewBox="0 0 24 24"><path d="M21.500 2.500 2.500 10.200l6.300 2.700zM21.500 2.500 10 14v6.500l3.400-4.600 4.300 2.100z"/></svg></button>
     </form>
-    <p class="note">Мандал даатгалын албан ёсны суваг биш. Эцсийн нөхцөлийг гэрээ тодорхойлно. Асуулт, дуу хоолой Google-ийн үнэгүй AI үйлчилгээгээр дамжих тул регистр, утас зэрэг хувийн мэдээллээ бүү оруулаарай.</p>
+    <p class="note"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.800v.1"/></svg><span>Туршилтын хувилбар. Хувийн мэдээллээ бүү бичээрэй.</span><button id="more" type="button">Дэлгэрэнгүй<svg viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></svg></button></p>
   </footer>
 </div>
+<dialog id="about" aria-labelledby="about-title">
+  <h2 id="about-title">Энэ туслахын тухай</h2>
+  <p>Ажлын даалгаварт зориулсан туршилтын хувилбар бөгөөд Мандал Даатгалын албан ёсны суваг биш.</p>
+  <p>Хариулт нь mandal.mn-д нийтэлсэн мэдээлэлд үндэслэнэ. Эцсийн нөхцөлийг таны гэрээ тодорхойлно. Лавлах: 7575-2000.</p>
+  <p>Асуулт, дуу хоолой Google-ийн үнэгүй AI үйлчилгээгээр дамждаг. Регистр, утас, эрүүл мэндийн мэдээллээ бүү оруулаарай.</p>
+  <p>Чатууд зөвхөн энэ хөтөчид хадгалагдана. Нэг компьютер хэрэглэдэг хүн харж чадна.</p>
+  <div><button id="clear" type="button" hidden>Бүх чатыг устгах</button><button id="close" type="button" autofocus>Хаах</button></div>
+</dialog>
 <div id="toast" role="status" hidden><span></span><button type="button">Буцаах</button></div>
 <script src="/static/app.js"></script>
 <script src="/static/voice.js"></script>

@@ -4,7 +4,7 @@ A Mongolian-language chatbot that explains Mandal Insurance (Мандал Даа
 
 The second task, the architecture of a no-code AI agent platform, is in **[docs/no-code-agent-platform.md](docs/no-code-agent-platform.md)**.
 
-> Demo built for a job assignment. Not an official Mandal Insurance channel.
+> Demo built for a job assignment. Not an official Mandal Insurance channel. The Mandal name and logo belong to the company.
 
 ## Run it
 

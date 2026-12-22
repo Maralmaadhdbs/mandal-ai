@@ -1,14 +1,19 @@
 // Chat page. Conversations are kept in this browser only (localStorage).
 const $ = id => document.getElementById(id), log = $("log"), q = $("q");
 const STORE = "mandal.chats", MAX_CHATS = 50;
-const URGENT = ["Осол гарсан уу?", "Одоо юу хийх, хаашаа залгахыг хэлж өгнө", "Осол болчихлоо, одоо яах вэ?"];
-const TOPICS = [
-  ["Автомашины даатгал", "Машины даатгалд ямар үед нөхөн төлбөр олгохгүй вэ?"],
-  ["Гадаад аяллын даатгал", "Гадаад аяллын даатгал юу юуг хамгаалдаг вэ?"],
-  ["Дотоод аяллын даатгал", "Дотоод аяллын даатгалын багцууд юугаараа ялгаатай вэ?"],
-  ["Хүүхдийн даатгал", "Хүүхдийн даатгалын багцууд юугаараа ялгаатай вэ?"],
-  ["Гэнэтийн ослын даатгал", "Хувь хүний гэнэтийн ослын даатгал жилд хэдэн төгрөг вэ?"],
+const URGENT = "Осол болчихлоо, одоо яах вэ?";
+const TOPICS = [ // title, short text, question, icon
+  ["Автомашины даатгал", "Нөхөн төлбөр, хамгаалалт", "Автомашины даатгал юу юуг хамгаалдаг, нөхөн төлбөрийг яаж олгодог вэ?",
+    '<path d="M18.900 6A1.500 1.500 0 0 0 17.500 5h-11c-.7 0-1.200.4-1.400 1L3 12v8c0 .6.4 1 1 1h1c.6 0 1-.4 1-1v-1h12v1c0 .6.4 1 1 1h1c.6 0 1-.4 1-1v-8zM6.500 16a1.500 1.500 0 1 1 0-3 1.500 1.500 0 0 1 0 3m11 0a1.500 1.500 0 1 1 0-3 1.500 1.500 0 0 1 0 3M5 11l1.500-4.500h11L19 11z"/>'],
+  ["Гадаад аяллын даатгал", "Аяллын хамгаалалт", "Гадаад аяллын даатгал юу юуг хамгаалдаг вэ?",
+    '<path transform="rotate(45 12 12)" d="M21 16v-2l-8-5V3.500a1.500 1.500 0 0 0-3 0V9l-8 5v2l8-2.500V19l-2 1.500V22l3.500-1 3.500 1v-1.500L13 19v-5.500z"/>'],
+  ["Дотоод аяллын даатгал", "Багц, нөхцөл", "Дотоод аяллын даатгалын багцууд юугаараа ялгаатай, ямар нөхцөлтэй вэ?",
+    '<path d="M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z"/>'],
+  ["Хүүхдийн даатгал", "Хамгаалалт, нөхцөл", "Хүүхдийн даатгал юу юуг хамгаалдаг, ямар нөхцөлтэй вэ?",
+    '<path fill-rule="evenodd" d="M12 3a9 9 0 0 1 8.600 6.400 2.700 2.700 0 0 1 0 5.200 9 9 0 0 1-17.200 0 2.700 2.700 0 0 1 0-5.200A9 9 0 0 1 12 3m-3.500 7a1.200 1.200 0 1 0 0 2.400 1.200 1.200 0 0 0 0-2.400m7 0a1.200 1.200 0 1 0 0 2.400 1.200 1.200 0 0 0 0-2.400m-7.700 4.500a4.700 4.700 0 0 0 8.400 0zM11 5.200c0 1.600 2.900 1.900 2.900.2h-1c0 .5-.9.4-.9-.2z"/>'],
 ];
+const svg = (inner, solid) => `<svg viewBox="0 0 24 24"${solid ? ' class="solid"' : ""} aria-hidden="true">${inner}</svg>`;
+const NEXT = svg('<path d="m10 6 6 6-6 6"/>');
 
 // --- text -----------------------------------------------------------------
 const esc = s => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -53,21 +58,23 @@ function write(next) {
 // Other tabs may have saved in the meantime, so only this chat is replaced.
 const save = c => write([c, ...read().filter(x => x.id !== c.id)]);
 
+function when(at) {
+  const midnight = new Date().setHours(0, 0, 0, 0), d = new Date(at), two = n => String(n).padStart(2, "0");
+  const day = at >= midnight ? "Өнөөдөр" : at >= midnight - 864e5 ? "Өчигдөр" : `${d.getFullYear()}.${two(d.getMonth() + 1)}.${two(d.getDate())}`;
+  return `${day}, ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
 function drawList() {
-  const midnight = new Date().setHours(0, 0, 0, 0), day = 864e5;
-  const group = at => at >= midnight ? "Өнөөдөр" : at >= midnight - day ? "Өчигдөр" : at >= midnight - 7 * day ? "Сүүлийн 7 хоног" : "Өмнөх";
-  let last = "";
   $("list").replaceChildren();
   $("clear").hidden = !chats.length;
   if (!chats.length) $("list").innerHTML = "<p>Асуулт асуухад чат энд хадгалагдана.</p>";
   for (const c of chats) {
-    if (group(c.at) !== last) { last = group(c.at); const h = document.createElement("h2"); h.textContent = last; $("list").append(h); }
     const row = document.createElement("div"), go = document.createElement("button"), del = document.createElement("button");
     row.className = "chat" + (c.id === chat.id ? " open" : "");
-    go.type = del.type = "button"; go.className = "go"; del.className = "del";
-    go.textContent = go.title = c.title; if (c.id === chat.id) go.setAttribute("aria-current", "page");
+    go.type = del.type = "button"; go.className = "go"; del.className = "end"; go.title = c.title;
+    go.innerHTML = svg('<path d="M12 4a8 8 0 1 1-3.800 15L4 20l1.100-3.900A8 8 0 0 1 12 4M8.500 12h.01M12 12h.01M15.500 12h.01"/>') + `<span><b>${esc(c.title)}</b><small>${when(c.at)}</small></span><i class="end">${NEXT}</i>`;
+    if (c.id === chat.id) go.setAttribute("aria-current", "page");
     del.setAttribute("aria-label", `Устгах: ${c.title}`); del.title = "Устгах";
-    del.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/></svg>';
+    del.innerHTML = svg('<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>');
     go.onclick = () => open(c); del.onclick = () => remove([c]);
     row.append(go, del); $("list").append(row);
   }
@@ -97,15 +104,21 @@ function open(c) {
   c.turns.length ? c.turns.forEach(show) : hello();
   refresh(); c.turns.length ? down() : document.querySelector("main").scrollTop = 0; if (matchMedia("(min-width:821px)").matches) q.focus();
 }
-function refresh() { $("title").textContent = chat.title || "Шинэ чат"; $("send").disabled = pending(chat); drawList(); }
+function refresh() {
+  $("title").textContent = chat.title; $("send").disabled = pending(chat);
+  document.body.classList.toggle("home", !chat.turns.length); drawList();
+}
 
 function hello() {
-  const box = add("hello", "<h2>Сайн байна уу! Юу мэдэхийг хүсэж байна?</h2><p>Мандал даатгалын бүтээгдэхүүн, хамгаалалт, нөхөн төлбөрийн талаар mandal.mn-д байгаа мэдээллээр хариулна.</p>");
-  const item = (cls, title, text, ask_) => {
-    const b = document.createElement("button"); b.type = "button"; b.className = cls;
-    b.innerHTML = `<b>${esc(title)}</b><span>${esc(text)}</span>`; b.onclick = () => ask(ask_); box.append(b);
+  const box = add("hello", `<div class="hero"><img src="/static/img/robot.webp" alt="" width="216" height="231"><div>
+    <h2>Сайн байна уу! 👋<br>Мандал даатгалын <em>AI туслах</em> байна.</h2><p>Даатгалтай холбоотой асуултаа асууж, шаардлагатай мэдээллээ аваарай.</p></div></div>`);
+  const button = (cls, html, question) => {
+    const b = document.createElement("button"); b.type = "button"; b.className = cls; b.innerHTML = html;
+    b.onclick = () => ask(question); box.append(b);
   };
-  item("urgent", ...URGENT); TOPICS.forEach(([t, text]) => item("topic", t, text, text));
+  button("urgent", `<i>!</i><span><b>Осол гарсан уу?</b><span>Осол гарсан үед авах арга хэмжээ, холбогдох мэдээллийг аваарай.</span></span><u>Тусламж авах ${svg('<path d="M4 12h16M14 6l6 6-6 6"/>')}</u>`, URGENT);
+  box.insertAdjacentHTML("beforeend", `<h3>${svg('<path d="M12 2c1 6 4 9 10 10-6 1-9 4-10 10-1-6-4-9-10-10 6-1 9-4 10-10"/>', true)}Танд юугаар туслах вэ?</h3>`);
+  TOPICS.forEach(([title, text, question, icon]) => button("topic", `<i>${svg(icon, true)}</i><span><b>${title}</b><span>${text}</span></span><u>${NEXT}</u>`, question));
 }
 function show(t) { add("me", esc(t.q)); t.el = add("bot"); draw(t); }
 function draw(t) {
@@ -155,14 +168,20 @@ async function ask(text, voice = false) { // true when an answer arrived
 }
 
 // --- controls -------------------------------------------------------------------
-function menu(on) { document.body.classList.toggle("menu", on); $("shade").hidden = !on; $("menu").setAttribute("aria-expanded", on); if (on) $("new").focus(); }
-$("menu").onclick = () => menu(true); $("shade").onclick = () => menu(false);
+const narrow = matchMedia("(max-width:820px)");
+if (narrow.matches) q.placeholder = "Асуултаа бичээрэй";
+function menu(on) { document.body.classList.toggle("menu", on); $("shade").hidden = !on; if (on) $("new").focus(); }
+function fold(on) { document.body.classList.toggle("folded", on); try { localStorage.setItem("mandal.folded", on ? "1" : ""); } catch { /* not essential */ } }
+$("menu").onclick = () => narrow.matches ? menu(true) : fold(false);
+$("fold").onclick = () => { narrow.matches ? menu(false) : fold(true); $("menu").focus(); };
+$("shade").onclick = () => menu(false);
 document.onkeydown = e => { if (e.key === "Escape" && document.body.classList.contains("menu")) { menu(false); $("menu").focus(); } };
+$("more").onclick = () => $("about").showModal(); $("close").onclick = () => $("about").close();
 $("new").onclick = () => open(fresh());
-$("clear").onclick = () => remove(read());
+$("clear").onclick = () => { $("about").close(); remove(read()); };
 $("f").onsubmit = e => { e.preventDefault(); if (pending(chat)) return; const t = q.value; q.value = ""; q.style.height = ""; ask(t); };
 q.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("f").requestSubmit(); } };
 q.oninput = () => { q.style.height = "auto"; q.style.height = q.scrollHeight + "px"; };
 window.onstorage = e => { if (e.key === STORE) { chats = read().map(c => c.id === chat.id ? chat : c); drawList(); } };
-let before = null; try { before = sessionStorage.getItem("open"); } catch { /* not essential */ }
+let before = null; try { if (localStorage.getItem("mandal.folded")) fold(true); before = sessionStorage.getItem("open"); } catch { /* not essential */ }
 open(chats.find(c => c.id === before) || chat);
