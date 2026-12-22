@@ -9,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -31,12 +32,19 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Мандал даатгалын AI зөвлөх", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+class PastTurn(BaseModel):
+    question: str = Field(max_length=2000)
+    answer: str = Field(max_length=8000)
 
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000, pattern=r"\S")
     session_id: str | None = Field(default=None, max_length=64)
     voice: bool = False
+    history: list[PastTurn] = Field(default=[], max_length=8)
 
 
 class SpeakRequest(BaseModel):
@@ -46,7 +54,8 @@ class SpeakRequest(BaseModel):
 @app.post("/api/chat")
 async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
     async def events():
-        async for event in request.app.state.chat.ask(body.session_id, body.message, body.voice):
+        async for event in request.app.state.chat.ask(
+                body.session_id, body.message, body.voice, [(t.question, t.answer) for t in body.history]):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream",
@@ -102,11 +111,6 @@ async def health(request: Request) -> dict:
     return {"ok": True, "mode": "ai" if service.model else "extract",
             "models": service.model.models if service.model else [],
             "voice": bool(service.model), "chunks": len(service.index.chunks), "data_fetched_at": service.index.fetched_at}
-
-
-@app.get("/voice.js")
-async def voice_script() -> FileResponse:
-    return FileResponse(STATIC / "voice.js")
 
 
 @app.get("/")

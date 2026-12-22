@@ -177,6 +177,19 @@ def test_blocked_answer_gives_a_referral():
     assert "7575-2000" in text_of(ask(service_with(FakeGemini(stop="SAFETY")), "x?"))
 
 
+def test_reopened_chat_continues_but_its_figures_are_not_evidence():
+    fake = FakeGemini(["Хямдралтай 33,000₮ байсан. ", "За."])
+    service = service_with(fake)
+
+    async def run():
+        past = [("Гэнэтийн ослын даатгал ямар үнэтэй вэ?", "33,000₮.")]
+        return [e async for e in service.ask("forgotten", "Дахиад хэлээч", history=past)]
+    events = asyncio.run(run())
+    sent = fake.calls[0][1]["contents"]
+    assert [c["role"] for c in sent] == ["user", "model", "user"] and "Гэнэтийн ослын" in sent[-1]["parts"][0]["text"]
+    assert events[-1]["meta"]["blocked"] == [33000] and events[0]["session_id"] != "forgotten"
+
+
 def test_voice_question_asks_for_a_spoken_answer_and_is_cached_apart():
     fake = FakeGemini(["За **сайн**."])
     service = service_with(fake)
@@ -225,7 +238,7 @@ def test_http_voice(monkeypatch):
     with TestClient(app) as http:
         assert http.post("/api/transcribe", content=b"RIFFxx").status_code == 503
         app.state.chat = service_with(google)
-        assert http.get("/api/health").json()["voice"] and "listen" in http.get("/voice.js").text
+        assert http.get("/api/health").json()["voice"] and "listen" in http.get("/static/voice.js").text
         assert http.post("/api/transcribe", content=b"RIFFxx").json() == {"text": "Сайн уу"}
         assert http.post("/api/transcribe", content=b"<html>").status_code == 415
         assert http.post("/api/transcribe", content=b"RIFF" + b"0" * 2_000_001).status_code == 413

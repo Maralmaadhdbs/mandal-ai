@@ -64,7 +64,7 @@ flowchart LR
 | Conversation | `app/chat.py` | Prompt, session, streaming, sources, answer cache |
 | Model | `app/gemini.py` | Streams from Gemini, moves to the next free model when one is out of quota, failing or slow to start |
 | Guard | `app/guard.py` | Withholds sentences with unsupported figures, collects source numbers. In voice mode also figures spelled out in words |
-| API and page | `app/main.py`, `app/static/` | Server-sent events, chat page, voice loop (`voice.js`) |
+| API and page | `app/main.py`, `app/static/` | Server-sent events, chat page (`app.js`), voice loop (`voice.js`) |
 
 Voice is a layer around the same conversation, so spoken answers pass the same search, rules and guard:
 
@@ -81,7 +81,7 @@ flowchart LR
 3. The number guard checks every sentence before it is displayed. Amounts, percentages and deadlines must exist in the sources (`15 сая` and `15,000,000₮` count as equal). Otherwise the sentence is replaced by a referral to the call centre.
 4. When a product is known, its exclusions are always added, so "will it pay if…?" is never answered from the marketing side alone.
 
-**Human-like advisor.** The prompt describes how an experienced advisor behaves: answer first, mention the conditions that matter to this customer, ask one question when something is missing, start with immediate steps after an accident. After an injury, fire or accident the emergency number (103, 101, 102) comes first. It admits to being an AI when asked. The session remembers the product, so short follow-ups work.
+**Human-like advisor.** The prompt describes how an experienced advisor behaves: answer first, mention the conditions that matter to this customer, ask one question when something is missing, start with immediate steps after an accident. After an injury, fire or accident the emergency number (103, 101, 102) comes first. It admits to being an AI when asked. The session remembers the product, so short follow-ups work. Past chats are listed at the side and can be reopened and continued, even after the server restarts.
 
 **Accuracy in Mongolian.** People type `нөхөн төлбөр`, `nuhun tulbur` or `nohon tolbor`. All are folded to one form before searching. Prefix and character matching handle suffixes and typos, and a small dictionary maps everyday words to contract language (`франшиз` to `даатгуулагчийн хариуцах хэсэг`).
 
@@ -106,7 +106,7 @@ flowchart LR
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                          # 33 tests, no key needed
+pytest                          # 34 tests, no key needed
 python evals/run_retrieval.py   # search quality, no key needed
 python evals/run_answers.py     # full answers and latency, needs a key, about 4 minutes
 ```
@@ -138,4 +138,4 @@ How to read these numbers: the checks look for key facts, so they do not prove t
 - **Inconsistencies on the website itself**, worth fixing at the source: all three domestic travel packages are headed `БАГЦ 1`; the child insurance contract defines the insured object as a vehicle; the claims page advertises one-day settlement while the FAQ allows 10 working days.
 - **Voice has not been measured with a range of real speakers**, accents or noisy rooms. The free speech models also have small per-minute limits; the app tries three in turn, and the written answer stays on the page.
 - **Sessions are in memory**, so run one process. For production: Redis sessions, rate limiting, a scheduled refresh with a review of changes, hand-over to a human agent, and feedback buttons that feed the evaluation set.
-- **Privacy.** Customer text and audio are not stored by the app. Messages and recordings go to Google's Gemini API. On the free tier [Google may use them to improve its products and people may read them](https://ai.google.dev/gemini-api/terms), so the page asks users not to enter personal data. Real customers would need the paid tier or another contract.
+- **Privacy.** The server does not store customer text or audio. Past chats are saved only in the customer's own browser and can be deleted there; on a shared computer the next user can see them. Messages and recordings go to Google's Gemini API. On the free tier [Google may use them to improve its products and people may read them](https://ai.google.dev/gemini-api/terms), so the page asks users not to enter personal data. Real customers would need the paid tier or another contract.

@@ -1,0 +1,62 @@
+/* Navy holds the past conversations. Magenta marks only what is live: the open chat and the microphone. */
+:root{--navy:#1a2b6d;--navy-2:#24388a;--live:#d6007f;--paper:#fff;--field:#f1f3f9;--ink:#171d33;--soft:#5b6480;--line:#dde1ec;--link:#24388a;--bad:#b3261e;--fill:#1a2b6d}
+@media (prefers-color-scheme:dark){:root{--navy:#121c49;--navy-2:#21306f;--live:#ff5bb5;--paper:#171b2b;--field:#232940;--ink:#e9ecf6;--soft:#a2abc6;--line:#323a56;--link:#a9b9ff;--bad:#ff9d94;--fill:#3a52b8}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;height:100dvh;display:flex;background:var(--paper);color:var(--ink);font:16px/1.6 "Segoe UI Variable Text","Segoe UI",system-ui,Roboto,sans-serif}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer}
+svg{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+
+#side{width:288px;flex:none;display:flex;flex-direction:column;background:var(--navy);color:#fff;padding:20px 12px 12px}
+.brand{padding:0 10px 18px}.brand strong{display:block;font-size:19px;line-height:1.3}.brand span{font-size:13px;color:#c3ccf0}
+#new{display:flex;align-items:center;gap:10px;padding:10px;border-radius:10px;background:var(--navy-2);font-weight:600}
+#new:hover{filter:brightness(1.15)}
+#list{flex:1;overflow-y:auto;margin:14px 0;scrollbar-width:thin;scrollbar-color:#5567b5 transparent}
+#list h2{margin:14px 10px 4px;font-size:13px;font-weight:600;color:#aebaf0}#list h2:first-child{margin-top:0}
+#list p{margin:0 10px;font-size:14px;color:#c3ccf0}
+.chat{display:flex;border-radius:8px;border-left:3px solid transparent}
+.chat:hover,.chat:focus-within{background:#ffffff14}.chat.open{background:#ffffff1f;border-left-color:#ff5bb5}
+.chat .go{flex:1;min-width:0;text-align:left;padding:8px 4px 8px 9px;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat .del{padding:0 9px;opacity:0;color:#c3ccf0}.chat .del svg{width:16px;height:16px;display:block}
+.chat:hover .del,.chat:focus-within .del,.chat.open .del{opacity:1}.chat .del:hover{color:#fff}
+.keep{padding:10px;font-size:13px;line-height:1.45;color:#c3ccf0;border-top:1px solid #ffffff26}.keep button{display:block;padding:4px 0;color:#fff;text-decoration:underline;text-underline-offset:3px}
+
+#page{flex:1;min-width:0;display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:8px;padding:14px 24px;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:16px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#menu{display:none;padding:8px;margin:-8px 0 -8px -8px}
+main{flex:1;overflow-y:auto}
+#log{max-width:740px;margin:0 auto;padding:28px 20px 36px;display:flex;flex-direction:column;gap:20px}
+.me{align-self:flex-end;max-width:82%;padding:10px 16px;border-radius:18px 18px 4px 18px;background:var(--fill);color:#fff;white-space:pre-wrap;overflow-wrap:anywhere}
+.bot{overflow-wrap:anywhere}.bot p,.bot ul,.bot ol{margin:0 0 10px}.bot ul,.bot ol{padding-left:22px}.bot li{margin-bottom:4px}
+.table{overflow-x:auto;margin-bottom:12px}table{border-collapse:collapse;font-size:15px}
+td,th{overflow-wrap:normal;border-bottom:1px solid var(--line);padding:8px 14px 8px 0;text-align:left;vertical-align:top}th{font-weight:600}
+.src{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:14px;color:var(--soft)}.src a{color:var(--link);text-underline-offset:3px}
+.wait{color:var(--soft)}.err{color:var(--bad)}
+
+.hello h2{margin:4vh 0 6px;font-size:30px;line-height:1.25;font-weight:650;letter-spacing:-.01em}.hello>p{margin:0 0 22px;color:var(--soft)}
+.urgent{display:block;width:100%;text-align:left;padding:14px 18px;margin-bottom:14px;border-radius:12px;background:var(--fill);color:#fff}
+.urgent b,.topic b{display:block;font-weight:600}.urgent span{opacity:.85}
+.topic{display:block;width:100%;text-align:left;padding:11px 0;border-bottom:1px solid var(--line)}.topic span{color:var(--soft)}
+.topic:hover b{color:var(--link);text-decoration:underline;text-underline-offset:3px}
+
+footer{padding:0 20px 12px}footer>*{max-width:740px;margin-inline:auto}
+form{display:flex;align-items:flex-end;gap:6px;padding:6px;border-radius:24px;background:var(--field);border:1px solid var(--line)}form:focus-within{border-color:var(--link)}
+textarea{flex:1;min-width:0;resize:none;font:inherit;color:inherit;background:none;border:0;outline:0;padding:7px 12px;max-height:150px}textarea:focus-visible{outline:0}textarea::placeholder{white-space:nowrap;color:var(--soft)}
+form button{height:40px;border-radius:20px;display:flex;align-items:center;justify-content:center;gap:6px}
+#mic{padding:0 14px 0 10px}#mic:hover{background:var(--line)}
+#send{width:40px;background:var(--fill);color:#fff}#send:disabled{opacity:.45;cursor:default}
+.note{margin-block:8px 0;font-size:12.5px;line-height:1.45;color:var(--soft)}
+#voice{display:flex;align-items:center;gap:14px;padding:6px 6px 12px}#vtext{flex:1}
+#vdot{width:14px;height:14px;margin:0 4px;border-radius:50%;background:var(--soft)}[data-state=listen] #vdot{background:var(--live)}[data-state=speak] #vdot{background:var(--link)}
+#voice button{padding:6px 14px;border:1px solid var(--line);border-radius:18px}#voice button:hover{background:var(--field)}
+#vnote{padding:0 4px 10px;color:var(--bad)}
+#toast{position:fixed;left:50%;bottom:150px;transform:translateX(-50%);display:flex;gap:16px;padding:10px 18px;border-radius:12px;background:var(--ink);color:var(--paper);white-space:nowrap}#toast button{font-weight:600;text-decoration:underline;text-underline-offset:3px}
+
+@media (max-width:820px){
+  #side{position:fixed;inset:0 auto 0 0;z-index:3;width:min(300px,86vw);transform:translateX(-100%);visibility:hidden;transition:transform .2s,visibility .2s}
+  body.menu #side{transform:none;visibility:visible}
+  #shade{position:fixed;inset:0;z-index:2;background:#0008}#menu{display:block}
+  header{padding:12px 16px}.chat .del{opacity:1}.hello h2{margin-top:0;font-size:25px}#log{padding:20px 16px 28px}footer{padding:0 12px 10px}.note{font-size:12px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}

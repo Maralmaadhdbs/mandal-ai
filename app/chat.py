@@ -6,7 +6,7 @@ import re
 import time
 import uuid
 from collections import Counter, OrderedDict
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 
 from .gemini import Gemini, ModelError
@@ -62,6 +62,7 @@ REFUSED = "Уучлаарай, энэ асуултад хариулах боло
 class Turn:
     question: str
     answer: str
+    restored: bool = False  # came back from the browser, so its figures are not evidence
 
 
 @dataclass
@@ -127,10 +128,15 @@ class ChatService:
         self.sessions.move_to_end(session_id)
         return session_id, self.sessions[session_id]
 
-    async def ask(self, session_id: str | None, question: str, voice: bool = False) -> AsyncIterator[dict]:
+    async def ask(self, session_id: str | None, question: str, voice: bool = False,
+                  history: Sequence[tuple[str, str]] = ()) -> AsyncIterator[dict]:
         started = time.perf_counter()
         question = question.strip()
+        known = session_id in self.sessions
         session_id, session = self.session(session_id)
+        if history and not known:  # an old chat was reopened after a restart
+            session.turns = [Turn(q, a, restored=True) for q, a in history]
+            session.products = next((p for q, _ in reversed(history) if (p := detect_products(q))), set())
         yield {"type": "session", "session_id": session_id}
 
         products, carried = plan_search(question, session.products)
@@ -193,7 +199,7 @@ class ChatService:
         contents = self.build_contents(session, question, chunks, voice)
         documents = self.catalog_sources + [{"title": f"{c.title} › {c.section}", "url": c.url} for c in chunks]
         evidence = self.catalog + [f"{c.title} {c.section} {c.text}" for c in chunks]
-        evidence += [question] + [x for t in session.turns for x in (t.question, t.answer)]
+        evidence += [question] + [x for t in session.turns for x in ((t.question,) if t.restored else (t.question, t.answer))]
         allowed = evidence_numbers(*evidence)
         for _ in range(2):  # ask again if the connection ends before the customer has seen anything
             gate = SentenceGate(allowed, spelled=not voice)
