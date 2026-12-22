@@ -135,6 +135,29 @@ def test_errors_are_readable_and_do_not_enter_history(status, expected, calls):
     assert not service.sessions[events[0]["session_id"]].turns
 
 
+def test_slow_model_is_replaced_before_any_text():
+    fake = FakeGemini(["За."])
+
+    async def handler(request):
+        if "/one:" in request.url.path:
+            await asyncio.sleep(5)
+        return fake(request)
+    service = ChatService(INDEX, Gemini("k", ["one", "two"], transport=httpx.MockTransport(handler), slow_start=0.05))
+    events = ask(service, "Сайн уу")
+    assert text_of(events) == "За." and events[-1]["meta"]["model"] == "two"
+
+
+def test_answer_cut_off_midway_drops_the_half_sentence():
+    events = ask(service_with(FakeGemini(["Хураамжийг хувааж төлнө. ", "Харин та 80"], stop=None)), "Сайн уу")
+    assert "төлнө." in text_of(events) and "Харин" not in text_of(events) and "дутуу" in text_of(events)
+
+
+def test_empty_answer_moves_to_the_next_model():
+    fake = FakeGemini([], stop=None)
+    events = ask(service_with(fake), "Сайн уу")
+    assert events[-1]["type"] == "error" and len(fake.calls) == 2
+
+
 def test_blocked_answer_gives_a_referral():
     assert "7575-2000" in text_of(ask(service_with(FakeGemini(stop="SAFETY")), "x?"))
 

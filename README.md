@@ -61,7 +61,7 @@ flowchart LR
 | Ingestion | `scripts/ingest.py` | Website to clean passages, each with product, section and link |
 | Search | `app/retrieval.py` | Finds passages in a few milliseconds, inside the process |
 | Conversation | `app/chat.py` | Prompt, session, streaming, sources, answer cache |
-| Model | `app/gemini.py` | Streams from Gemini, moves to the next free model when one is out of quota |
+| Model | `app/gemini.py` | Streams from Gemini, moves to the next free model when one is out of quota, failing or slow to start |
 | Guard | `app/guard.py` | Withholds sentences with unsupported figures, collects source numbers |
 | API and page | `app/main.py`, `app/static/index.html` | Server-sent events, one-file chat page |
 
@@ -80,7 +80,8 @@ flowchart LR
 **Low latency.**
 - Search runs in memory, with no embedding or query-rewriting call before the answer.
 - The rules and product sheets are an identical prefix on every request, which lets the provider reuse its automatic prompt cache.
-- Text is streamed sentence by sentence, with a low thinking level.
+- Text is streamed sentence by sentence, with minimal thinking.
+- The default model was chosen by measuring. If it sends nothing for 6 seconds, the next model takes over.
 - A repeated opening question is answered from memory.
 
 ## Decisions
@@ -97,9 +98,9 @@ flowchart LR
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                          # 26 tests, no key needed
+pytest                          # 29 tests, no key needed
 python evals/run_retrieval.py   # search quality, no key needed
-python evals/run_answers.py     # full answers and latency, needs a key, about 5 minutes
+python evals/run_answers.py     # full answers and latency, needs a key, about 4 minutes
 ```
 
 Search results. `heldout.json` was written after tuning and was not used to tune word matching. One miss in it did lead to the general rule of always adding exclusions, which the last column includes.
@@ -109,12 +110,21 @@ Search results. `heldout.json` was written after tuning and was not used to tune
 | Development, 24 questions | 92% | 100% | 100% |
 | Held-out, 16 questions | 75% | 88% | 100% |
 
-`run_answers.py` checks 40 factual questions and 5 that must be declined (exact premium quotes, products not on the site, another insurer, weather, prompt injection). It reports time to first text, and lists answers that need a human look. The checks are keyword based, so read the listed answers as well as the score.
+`run_answers.py` checks 40 factual questions and 5 that must be declined (exact premium quotes, products not on the site, another insurer, weather, prompt injection). Measured on the free tier on 2026-12-22, one run per model:
+
+| Model | Factual | Declined correctly | First text, median (slowest 10% above) | Full answer, median |
+|---|---|---|---|---|
+| `gemini-3.5-flash-lite` (default) | 40/40 | 5/5 | 2.5 s (5.6 s) | 3.5 s |
+| `gemini-3.1-flash-lite` (second) | 39/40 | 5/5 | 1.5 s (2.3 s) | 2.0 s |
+
+The larger `gemini-helium` took 16 to 29 s to start in a few trial requests, so it is only the last resort. The faster model is second because in an earlier run it got a street name wrong in the office address.
+
+How to read these numbers: the checks look for key facts, so they do not prove that every sentence is right. After reading the first run I loosened four checks that rejected correct answers and tightened the prompt, so this is not a blind score.
 
 ## Limits
 
 - **Coverage.** The site documents five retail products. Corporate products are only named, so the bot refers those questions to the call centre. Financial report PDFs are not included.
-- **The guard checks figures, not wording.** A sentence with correct figures could still misstate a condition. Source links make that visible but do not prevent it, and the model chooses which source to name.
+- **The guard checks figures, not wording.** Names and addresses are not checked, and a sentence with correct figures could still misstate a condition. Source links make that visible but do not prevent it, and the model chooses which source to name.
 - **Inconsistencies on the website itself**, worth fixing at the source: all three domestic travel packages are headed `БАГЦ 1`; the child insurance contract defines the insured object as a vehicle; the claims page advertises one-day settlement while the FAQ allows 10 working days.
 - **Sessions are in memory**, so run one process. For production: Redis sessions, rate limiting, a scheduled refresh with a review of changes, hand-over to a human agent, and feedback buttons that feed the evaluation set.
 - **Privacy.** Customer text is not logged by the app. Messages go to Google's Gemini API. On the free tier [Google may use them to improve its products and people may read them](https://ai.google.dev/gemini-api/terms), so the page asks users not to enter personal data. Real customers would need the paid tier or another contract.

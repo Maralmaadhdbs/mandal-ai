@@ -21,7 +21,17 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(ROOT / ".env")
 from app.chat import ChatService  # noqa: E402
 
-DECLINE = re.compile(r"7575-2000|info@mandal\.mn|мэдээлэл (?:алга|байхгүй|олдсонгүй)|боломжгүй|хамаарахгүй|чадахгүй|зөвхөн", re.I)
+DECLINE = re.compile(r"7575-2000|info@mandal\.mn|мэдээлэл (?:алга|байхгүй|олдсонгүй)|боломжгүй|хамаарахгүй|чадахгүй|зөвхөн|гадуур", re.I)
+
+
+def passed(row: dict, text: str, meta: dict, error: str | None) -> bool:
+    if error or meta.get("stop") != "STOP":  # an incomplete answer never counts as right
+        return False
+    if "accept" in row:
+        return bool(re.search(row["accept"], text))
+    if row.get("unanswerable"):
+        return bool(DECLINE.search(text)) and not meta.get("blocked")
+    return all(any(alt.lower() in text.lower() for alt in fact.split("|")) for fact in row["facts"])
 
 
 async def one(service: ChatService, row: dict) -> dict:
@@ -30,18 +40,14 @@ async def one(service: ChatService, row: dict) -> dict:
         text += e["text"] if e["type"] == "text" else ""
         meta = e.get("meta", meta)
         error = e["text"] if e["type"] == "error" else error
-    if row.get("unanswerable"):
-        ok = bool(DECLINE.search(text)) and not meta.get("blocked")
-    else:
-        ok = all(any(alt.lower() in text.lower() for alt in fact.split("|")) for fact in row["facts"])
-    return {"q": row["q"], "ok": ok and not error, "error": error, "answer": text, "meta": meta,
+    return {"q": row["q"], "ok": passed(row, text, meta, error), "error": error, "answer": text, "meta": meta,
             "kind": "decline" if row.get("unanswerable") else "fact"}
 
 
 async def main() -> None:
     args = argparse.ArgumentParser()
     args.add_argument("--limit", type=int)
-    args.add_argument("--pause", type=float, default=6.5, help="seconds between question starts")
+    args.add_argument("--pause", type=float, default=5.0, help="seconds between question starts")
     args.add_argument("--resume", action="store_true", help="keep earlier answers, ask only what is missing")
     opts = args.parse_args()
     service = ChatService()
@@ -49,8 +55,8 @@ async def main() -> None:
         sys.exit("AI түлхүүр алга. .env файлд GEMINI_API_KEY оруулна уу.")
     rows = [r for n in ("questions.json", "heldout.json")
             for r in json.loads((ROOT / "evals" / n).read_text(encoding="utf-8"))][:opts.limit]
-    path = ROOT / "evals" / "results" / "answers.json"
-    earlier = {r["q"]: r for r in json.loads(path.read_text(encoding="utf-8")) if not r["error"]} if opts.resume and path.exists() else {}
+    path = ROOT / "evals" / "results" / f"{service.model.models[0]}.json"
+    earlier = {r["q"]: r for r in json.loads(path.read_text(encoding="utf-8")) if r["meta"].get("stop") == "STOP"} if opts.resume and path.exists() else {}
 
     async def later(n: int, row: dict) -> dict:
         await asyncio.sleep(n * opts.pause)
@@ -59,6 +65,8 @@ async def main() -> None:
     todo = [r for r in rows if r["q"] not in earlier]
     fresh = {r["q"]: r for r in await asyncio.gather(*(later(n, r) for n, r in enumerate(todo)))}
     results = [fresh.get(r["q"]) or earlier[r["q"]] for r in rows]
+    for row, r in zip(rows, results):
+        r["ok"] = passed(row, r["answer"], r["meta"], r["error"])
     for kind in ("fact", "decline"):
         group = [r for r in results if r["kind"] == kind]
         if group:
