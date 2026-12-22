@@ -95,7 +95,7 @@ function open(c) {
   chat = c; log.replaceChildren(); menu(false);
   try { sessionStorage.setItem("open", c.id); } catch { /* not essential */ }
   c.turns.length ? c.turns.forEach(show) : hello();
-  refresh(); if (c.turns.length) down(); if (matchMedia("(min-width:821px)").matches) q.focus();
+  refresh(); c.turns.length ? down() : document.querySelector("main").scrollTop = 0; if (matchMedia("(min-width:821px)").matches) q.focus();
 }
 function refresh() { $("title").textContent = chat.title || "Шинэ чат"; $("send").disabled = pending(chat); drawList(); }
 
