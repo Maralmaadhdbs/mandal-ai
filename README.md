@@ -98,7 +98,7 @@ flowchart LR
 
 ```bash
 pip install -r requirements-dev.txt
-pytest                          # 29 tests, no key needed
+pytest                          # 30 tests, no key needed
 python evals/run_retrieval.py   # search quality, no key needed
 python evals/run_answers.py     # full answers and latency, needs a key, about 4 minutes
 ```
@@ -110,11 +110,11 @@ Search results. `heldout.json` was written after tuning and was not used to tune
 | Development, 24 questions | 92% | 100% | 100% |
 | Held-out, 16 questions | 75% | 88% | 100% |
 
-`run_answers.py` checks 40 factual questions and 5 that must be declined (exact premium quotes, products not on the site, another insurer, weather, prompt injection). Measured on the free tier on 2026-12-22, one run per model:
+`run_answers.py` checks 40 factual questions and 5 that must be declined (exact premium quotes, products not on the site, another insurer, weather, prompt injection). Measured on the free tier on 2026-12-22, one run per model. Speed varies with load on the free tier: an earlier run of the default model had a median first text of 2.5 s. In the latest run three questions hit the per-minute limit and were asked again. The second model was measured before the last prompt change, which concerned small talk:
 
 | Model | Factual | Declined correctly | First text, median (slowest 10% above) | Full answer, median |
 |---|---|---|---|---|
-| `gemini-3.5-flash-lite` (default) | 40/40 | 5/5 | 2.5 s (5.6 s) | 3.5 s |
+| `gemini-3.5-flash-lite` (default) | 40/40 | 5/5 | 3.3 s (6.8 s) | 3.4 s |
 | `gemini-3.1-flash-lite` (second) | 39/40 | 5/5 | 1.5 s (2.3 s) | 2.0 s |
 
 The larger `gemini-helium` took 16 to 29 s to start in a few trial requests, so it is only the last resort. The faster model is second because in an earlier run it got a street name wrong in the office address.

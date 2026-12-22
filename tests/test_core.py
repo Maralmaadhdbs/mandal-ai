@@ -152,6 +152,12 @@ def test_answer_cut_off_midway_drops_the_half_sentence():
     assert "төлнө." in text_of(events) and "Харин" not in text_of(events) and "дутуу" in text_of(events)
 
 
+def test_connection_lost_before_the_first_sentence_is_retried():
+    fake = FakeGemini(["Харин та"], stop=None)
+    events = ask(service_with(fake), "Сайн уу")
+    assert len(fake.calls) == 2 and "дутуу" in text_of(events)
+
+
 def test_empty_answer_moves_to_the_next_model():
     fake = FakeGemini([], stop=None)
     events = ask(service_with(fake), "Сайн уу")

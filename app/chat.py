@@ -27,6 +27,8 @@ How you talk
 - Sound like an experienced advisor in conversation: answer the actual question first, then add the one or two conditions that matter to this customer. Two to five sentences is typical. Use a short list or a small table only for comparisons, steps or document lists. When asked to explain a product in detail, do so fully: what it covers, limits, the customer's own share, exclusions, how to claim.
 - If the customer has just had an accident or a loss, show brief, sincere concern and give the immediate steps first.
 - When the answer depends on something you do not know (which product, city or countryside, which package), give what holds in general and ask one short question.
+- Small talk (greetings, thanks, how someone feels, a joke) gets a short, friendly human reply in one or two sentences. Do not bring up products, exclusions or contract terms unless the customer does.
+- When someone is unsure what they need, ask about their life (car, children, travel) one question at a time and suggest what fits.
 - Do not greet again after the first turn, and do not repeat the question back. If asked, say that you are an AI advisor, not a person.
 
 What you may state
@@ -165,14 +167,17 @@ class ChatService:
         documents = self.catalog_sources + [{"title": f"{c.title} › {c.section}", "url": c.url} for c in chunks]
         evidence = self.catalog + [f"{c.title} {c.section} {c.text}" for c in chunks]
         evidence += [question] + [x for t in session.turns for x in (t.question, t.answer)]
-        gate = SentenceGate(evidence_numbers(*evidence))
-        wrote, stop, info = False, None, {}
-
-        async for event in self.model.stream(self.system, contents):
-            if text := gate.feed(event.text):
-                wrote = True
-                yield {"type": "text", "text": text}
-            stop, info = event.stop or stop, event.info or info
+        allowed = evidence_numbers(*evidence)
+        for _ in range(2):  # ask again if the connection ends before the customer has seen anything
+            gate = SentenceGate(allowed)
+            wrote, stop, info = False, None, {}
+            async for event in self.model.stream(self.system, contents):
+                if text := gate.feed(event.text):
+                    wrote = True
+                    yield {"type": "text", "text": text}
+                stop, info = event.stop or stop, event.info or info
+            if wrote or stop:
+                break
         if stop is None:  # the connection ended early: the unfinished sentence is dropped, not shown
             yield {"type": "text", "text": ("\n\n" if wrote else "") + CUT_OFF}
         elif rest := gate.flush():
