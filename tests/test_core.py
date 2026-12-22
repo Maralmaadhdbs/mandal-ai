@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.chat import ChatService
 from app.gemini import Gemini
-from app.guard import NOTICE, SentenceGate, evidence_numbers, unsupported
+from app.guard import NOTICE, SentenceGate, digits, evidence_numbers, unsupported
 from app.retrieval import Index, detect_products, fold
 from evals.run_retrieval import evaluate
 
@@ -62,6 +62,24 @@ def test_source_markers_are_collected_and_hidden():
     out = "".join(gate.feed(p) for p in pieces) + gate.flush()
     assert "[" not in out and "80%. Хүнд ч мөн 80%. Утас бий.\n" in out
     assert gate.cited == [3, 4, 5, 2, 6]  # the withheld sentence does not count as sourced
+
+
+@pytest.mark.parametrize("words, figure", [
+    ("найман арван хувь", "80 хувь"), ("наян хувь", "80 хувь"), ("хорин хувийг", "20 хувийг"), ("зуун хувь", "100 хувь"),
+    ("арван таван сая төгрөг", "15 сая төгрөг"), ("гурван зуун мянган төгрөг", "300,000 төгрөг"),
+    ("зуун наян ам.доллар", "180 ам.доллар"), ("ерэн хоёр хоног", "92 хоног"), ("нэг удаагийн", "нэг удаагийн"),
+    ("15 сая", "15 сая"), ("500 мянган", "500 мянган"), ("ер нь", "ер нь"), ("ная далан", "ная далан"), ("хоёр хорин", "хоёр хорин"),
+    ("нэг зуу дугаарт залгаарай", "нэг зуу дугаарт залгаарай"),
+])
+def test_spelled_out_figures_become_digits(words, figure):
+    assert digits(words) == figure
+
+
+def test_spoken_figure_in_words_is_checked_not_refused():
+    gate = SentenceGate({80, 20}, spelled=False)
+    assert gate.feed("Найман арван хувь олгоно [1]. ") + gate.flush() == "80 хувь олгоно. "
+    gate = SentenceGate({80, 20}, spelled=False)
+    assert NOTICE in gate.feed("Ерэн хувь олгоно [1]. ") + gate.flush() and gate.blocked == [90]
 
 
 def test_spoken_answers_may_not_spell_out_figures():
@@ -156,6 +174,26 @@ def test_slow_model_is_replaced_before_any_text():
     assert text_of(events) == "За." and events[-1]["meta"]["model"] == "two"
 
 
+def test_slow_first_model_gets_a_second_chance_when_the_others_fail():
+    calls = []
+
+    async def answer(request):
+        calls.append(request.url.path)
+        if len(calls) == 1:
+            await asyncio.sleep(1)
+        if len(calls) == 2:
+            return httpx.Response(503, text="overloaded")
+        data = {"candidates": [{"content": {"parts": [{"text": "За."}]}, "finishReason": "STOP"}]}
+        return httpx.Response(200, text=f"data: {json.dumps(data)}\n\n")
+
+    async def run():
+        model = Gemini("k", ["a", "b"], transport=httpx.MockTransport(answer), slow_start=0.05)
+        return "".join([p.text async for p in model.stream("", [])])
+
+    assert asyncio.run(run()) == "За."
+    assert [c.split("/")[-1].split(":")[0] for c in calls] == ["a", "b", "a"]
+
+
 def test_answer_cut_off_midway_drops_the_half_sentence():
     events = ask(service_with(FakeGemini(["Хураамжийг хувааж төлнө. ", "Харин та 80"], stop=None)), "Сайн уу")
     assert "төлнө." in text_of(events) and "Харин" not in text_of(events) and "дутуу" in text_of(events)
@@ -226,10 +264,14 @@ def test_http_voice(monkeypatch):
             hints = json.loads(request.content)["generationConfig"]["audioTranscriptionConfig"]
             assert hints["languageCodes"] == ["mn-MN"] and "франшиз" in hints["customVocabulary"]
             part = {"text": " Сайн уу "}
-        elif "lite-tts" in request.url.path:
-            return httpx.Response(429, json={})
-        elif "tts" in request.url.path:
-            part = {"inlineData": {"mimeType": "audio/l16", "data": "AAEC"}}
+        elif request.url.path.endswith("/interactions"):
+            body = json.loads(request.content)
+            said = body["input"][0]["content"][0]
+            assert said["text"] == "Сайн." and said["annotations"][0]["style"]  # the style is never part of the text
+            if "lite" not in body["model"]:
+                return httpx.Response(429, json={})
+            sound = {"event_type": "step.delta", "delta": {"type": "audio", "data": "AAEC"}}
+            return httpx.Response(200, text=f'data: {{"event_type": "x"}}\n\ndata: {json.dumps(sound)}\n\ndata: [DONE]\n\n')
         else:
             part = {"text": "Сайн."}
         chunk = {"candidates": [{"content": {"parts": [part]}, "finishReason": "STOP"}]}

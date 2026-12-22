@@ -17,11 +17,12 @@ import httpx
 
 log = logging.getLogger("mandal")
 
-BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+API = "https://generativelanguage.googleapis.com/v1beta"
 DEFAULT_MODELS = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-helium"
 HEAR_MODELS = ["gemini-transcribe-1", "gemini-3.5-transcribe"]
-SPEAK_MODELS = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview"]
-VOICE = "Kore"
+SPEAK_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]  # most natural first
+VOICE = "Sulafat"
+STYLE = "warm, relaxed phone conversation, like a kind Mongolian colleague talking to a friend, natural pace, not reading"
 SLOW_START = 6.0  # seconds without any text before moving on
 TRY_NEXT = {404, 429, 500, 502, 503, 504}
 
@@ -76,17 +77,21 @@ class Gemini:
         return "".join([p.text async for p in self._run(HEAR_MODELS, body)]).strip()
 
     async def speak(self, text: str) -> AsyncIterator[bytes]:
-        voice = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}}
-        body = {"contents": [{"role": "user", "parts": [{"text": text}]}],
-                "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": voice}}
+        # Only this endpoint accepts a speaking style apart from the text; in the text it would be read aloud.
+        said = {"type": "text", "text": text, "annotations": [{"type": "speech_metadata", "style": STYLE}]}
+        body = {"input": [{"type": "user_input", "content": [said]}], "response_format": {"type": "audio"},
+                "generation_config": {"speech_config": [{"voice": os.getenv("GEMINI_VOICE") or VOICE}]}, "stream": True}
         async for piece in self._run(SPEAK_MODELS, body):
             if piece.audio:
                 yield piece.audio
 
     async def _run(self, models: list[str], body: dict) -> AsyncIterator[Piece]:
-        status = 0
-        for model in models:
-            limit = self.slow_start if model != models[-1] else None
+        status, first_was_slow = 0, False
+        for n, model in enumerate([*models, models[0]]):
+            again = n == len(models)
+            if again and not (first_was_slow and n > 1):
+                break  # a second try only helps when the first model was working, just slowly
+            limit = self.slow_start if n < len(models) - 1 else None
             pieces = self._one(model, body)
             try:
                 # Only the wait for the first text is limited; an answer that has begun is never cut off.
@@ -97,7 +102,7 @@ class Gemini:
                 return
             except asyncio.TimeoutError:
                 log.warning("%s was slow to start", model)
-                status = 504
+                status, first_was_slow = 504, first_was_slow or n == 0
                 continue
             except StopAsyncIteration:
                 log.warning("%s sent an empty answer", model)
@@ -119,15 +124,23 @@ class Gemini:
         raise ModelError("Түр саатал гарлаа. Дахин оролдох эсвэл 7575-2000 руу залгана уу.", f"{status} on every model")
 
     async def _one(self, model: str, body: dict) -> AsyncIterator[Piece]:
-        async with self.http.stream("POST", f"{BASE}/{model}:streamGenerateContent",
-                                    params={"alt": "sse"}, json=body) as res:
+        speech = "input" in body
+        url = f"{API}/interactions" if speech else f"{API}/models/{model}:streamGenerateContent"
+        async with self.http.stream("POST", url, params=None if speech else {"alt": "sse"},
+                                    json={"model": model, **body} if speech else body) as res:
             if res.status_code != 200:
                 raise HttpStatus(res.status_code, (await res.aread()).decode("utf-8", "replace")[:300])
             async for line in res.aiter_lines():
-                if line.startswith("data:"):
-                    piece = self._parse(json.loads(line[5:]), model)
+                if line.startswith("data:") and line[5:].strip() != "[DONE]":
+                    data = json.loads(line[5:])
+                    piece = self._sound(data) if speech else self._parse(data, model)
                     if piece.text or piece.audio or piece.stop:
                         yield piece
+
+    @staticmethod
+    def _sound(data: dict) -> Piece:
+        delta = data.get("delta") or {}
+        return Piece(audio=base64.b64decode(delta.get("data") or "") if delta.get("type") == "audio" else b"")
 
     @staticmethod
     def _parse(data: dict, model: str) -> Piece:
