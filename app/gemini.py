@@ -68,9 +68,11 @@ class Gemini:
         async for piece in self._run(self.models, body):
             yield piece
 
-    async def transcribe(self, wav: bytes) -> str:
+    async def transcribe(self, wav: bytes, vocabulary: list[str] = ()) -> str:
         audio = {"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(wav).decode()}}
-        body = {"contents": [{"role": "user", "parts": [audio]}]}
+        body = {"contents": [{"role": "user", "parts": [audio]}],
+                "generationConfig": {"audioTranscriptionConfig": {
+                    "languageCodes": ["mn-MN"], "customVocabulary": list(vocabulary)}}}
         return "".join([p.text async for p in self._run(HEAR_MODELS, body)]).strip()
 
     async def speak(self, text: str) -> AsyncIterator[bytes]:

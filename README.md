@@ -127,7 +127,7 @@ Search results. `heldout.json` was written after tuning and was not used to tune
 
 The larger `gemini-helium` took 16 to 29 s to start in a few trial requests, so it is only the last resort. The faster model is second because in an earlier run it got a street name wrong in the office address.
 
-Voice, tried with computer-generated Mongolian speech: recognition took 1.0 to 1.2 s and speech started 0.7 to 1.2 s after the answer. Six of six questions were understood well enough to be answered, although a word such as `мөргөвөл` can be misspelled. In the first trial the model spelled the police number 102 as "one hundred", so spoken answers must now use digits and the guard withholds spelled-out figures.
+Voice, tried with computer-generated Mongolian speech: recognition took 1.0 to 1.2 s and speech started 0.7 to 1.2 s after the answer. The recogniser is told to expect Mongolian and is given about 270 insurance words. On six synthetic clips with added noise and phone-line quality this cut wrong words from 34% to 15%; on the clean clips 7% were wrong. In the first trial the model spelled the police number 102 as "one hundred", so spoken answers must now use digits and the guard withholds spelled-out figures.
 
 How to read these numbers: the checks look for key facts, so they do not prove that every sentence is right. After reading the first run I loosened four checks that rejected correct answers and tightened the prompt, so this is not a blind score.
 

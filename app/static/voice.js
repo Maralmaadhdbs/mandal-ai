@@ -1,7 +1,7 @@
 // Hands-free conversation: listen -> transcribe -> answer -> speak -> listen again.
 // Uses ask(text, voice) and the session variable from index.html.
 const Voice = (() => {
-  const SILENCE = 1100, MIN_SPEECH = 250, WAIT = 15000, MAX = 30000; // milliseconds
+  const SILENCE = 1500, MIN_SPEECH = 250, WAIT = 15000, MAX = 30000; // milliseconds
   const MIC_ERRORS = {
     NotAllowedError: "Микрофон хаалттай байна. Хаягийн мөрний зүүн талын дүрс дээр дарж Microphone-ийг Allow болгоод хуудсаа дахин ачаална уу. Болохгүй бол Windows-ийн Settings › Privacy & security › Microphone-ийг асаана уу.",
     NotFoundError: "Микрофон олдсонгүй. Чихэвч эсвэл микрофоноо залгаад дахин дарна уу.",
@@ -31,8 +31,9 @@ const Voice = (() => {
       await sleep(40);
       const now = performance.now(), v = level();
       el("vdot").style.transform = `scale(${1 + Math.min(v * 12, 1)})`;
-      if (v > Math.max(0.012, floor * 3)) { spoken += now - before; last = now; }
-      else floor = floor * 0.95 + v * 0.05; // follow the room noise
+      // Once someone is talking, softer sounds still count as speech, so quiet word endings are not cut off.
+      if (v > (spoken > MIN_SPEECH ? Math.max(0.006, floor * 1.7) : Math.max(0.01, floor * 3))) { spoken += now - before; last = now; }
+      else if (spoken <= MIN_SPEECH) floor = floor * 0.95 + v * 0.05; // follow the room noise
       before = now;
       if (spoken > MIN_SPEECH && now - last > SILENCE) break;
       if (spoken <= MIN_SPEECH && now - begin > WAIT) break;
@@ -52,7 +53,8 @@ const Voice = (() => {
     str(0, "RIFF"); v.setUint32(4, 36 + x.length * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
     v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
     v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, x.length * 2, true);
-    x.forEach((s, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 32767, true));
+    const gain = Math.min(12, 0.9 / Math.max(0.001, x.reduce((m, s) => Math.max(m, Math.abs(s)), 0))); // quiet voices
+    x.forEach((s, i) => v.setInt16(44 + i * 2, s * gain * 32767, true));
     return new Blob([v], { type: "audio/wav" });
   }
 
@@ -112,7 +114,7 @@ const Voice = (() => {
   async function start() {
     try {
       ctx = new AudioContext(); // must be created by the click, otherwise browsers block sound
-      mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+      mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
     } catch (e) { ctx?.close(); return notice(MIC_ERRORS[e.name] || `Микрофон нээгдсэнгүй (${e.name}).`); }
     meter = ctx.createAnalyser(); meter.fftSize = 1024; ctx.createMediaStreamSource(mic).connect(meter);
     on = true; notice(""); el("voice").hidden = false; el("mic").hidden = true; loop();

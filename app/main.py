@@ -70,7 +70,7 @@ async def transcribe(request: Request):
     if audio[:4] != b"RIFF":
         return failed(415, "Дууны бичлэг уншигдсангүй.")
     try:
-        return {"text": (await model.transcribe(audio))[:2000]}
+        return {"text": (await model.transcribe(audio, request.app.state.chat.vocabulary()))[:2000]}
     except ModelError as e:
         return failed(503, e.message)
 

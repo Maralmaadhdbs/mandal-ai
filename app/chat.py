@@ -5,7 +5,7 @@ import logging
 import re
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
@@ -50,6 +50,8 @@ SPOKEN = ("The customer is speaking, and your answer will be read aloud. Answer 
           "without lists, tables, headings or bold. Write every number in digits exactly as in the documents (102, 80, 7575-2000), "
           "never spelled out in words, and never rounded or called approximate. Write units as words (төгрөг, ам.доллар, хувь). "
           "The question was transcribed from speech, so read past misheard words. Source numbers are still required.")
+SPOKEN_WORDS = ["Мандал Даатгал", "франшиз", "мөргөвөл", "мөргөсөн", "мөргөчихлөө", "мөргүүлсэн", "шүргэсэн", "мөндөр",
+                "согтуу", "осол", "хувь", "хэдэн хувь", "олгох", "багцууд", "виз", "Шенген"]
 CUT_OFF = "Уучлаарай, холболт тасарч хариулт дутуу ирлээ. Асуултаа дахин илгээнэ үү."
 NO_KEY_NOTE = ("*AI түлхүүр тохируулаагүй тул хариулт зохиолгүй, албан мэдээллээс хамгийн ойр хэсгийг "
                "хэвээр нь харуулж байна.*\n\n")
@@ -172,6 +174,12 @@ class ChatService:
         meta["total_ms"] = round((time.perf_counter() - started) * 1000)
         log.info("answered %s", {k: v for k, v in meta.items()})  # no customer text in logs
         yield {"type": "done", "sources": sources, "meta": meta}
+
+    def vocabulary(self) -> list[str]:
+        """Words the speech recogniser should expect: spoken forms, then the most frequent words of the documents."""
+        words = Counter(w.lower() for c in self.index.chunks if c.kind != "news"
+                        for w in re.findall(r"[А-Яа-яӨөҮүЁё]{5,}", c.text))
+        return SPOKEN_WORDS + [w for w, _ in words.most_common(250)]
 
     def last_answer(self, session_id: str) -> str:
         """The text to read aloud: plain, and only what the customer was actually answered."""

@@ -210,6 +210,8 @@ def test_http_voice(monkeypatch):
 
     def google(request):
         if "transcribe" in request.url.path:
+            hints = json.loads(request.content)["generationConfig"]["audioTranscriptionConfig"]
+            assert hints["languageCodes"] == ["mn-MN"] and "франшиз" in hints["customVocabulary"]
             part = {"text": " Сайн уу "}
         elif "lite-tts" in request.url.path:
             return httpx.Response(429, json={})
