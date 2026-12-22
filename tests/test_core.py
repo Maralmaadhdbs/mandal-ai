@@ -1,12 +1,12 @@
 import asyncio
-from types import SimpleNamespace as NS
+import json
 
-import anthropic
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from app.chat import ChatService
+from app.gemini import Gemini
 from app.guard import NOTICE, SentenceGate, evidence_numbers, unsupported
 from app.retrieval import Index, detect_products, fold
 from evals.run_retrieval import evaluate
@@ -56,38 +56,33 @@ def test_gate_keeps_text_and_list_numbers_intact():
     assert "".join(gate.feed(c) for c in text) + gate.flush() == text
 
 
-# --- chat flow with a fake model ----------------------------------------------
-class FakeStream:
-    def __init__(self, events, stop):
-        self.events, self.stop = events, stop
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_):
-        return False
-
-    async def __aiter__(self):
-        for e in self.events:
-            yield e
-
-    async def get_final_message(self):
-        return NS(stop_reason=self.stop, model="fake", usage=NS(input_tokens=1, cache_read_input_tokens=5, output_tokens=2))
+def test_source_markers_are_collected_and_hidden():
+    gate = SentenceGate(evidence_numbers("80%"))
+    pieces = ["Мал мөргөвөл 80% [", "3]. Хүнд ч мөн 80%. [4][5", "] Утас бий [2, 6].\nДуусав 95% [9]."]
+    out = "".join(gate.feed(p) for p in pieces) + gate.flush()
+    assert "[" not in out and "80%. Хүнд ч мөн 80%. Утас бий.\n" in out
+    assert gate.cited == [3, 4, 5, 2, 6]  # the withheld sentence does not count as sourced
 
 
-class FakeClient:
-    def __init__(self, texts, cite=None, stop="end_turn", error=None):
-        self.calls, self.error = [], error
-        events = [NS(type="content_block_delta", delta=NS(type="text_delta", text=t)) for t in texts]
-        if cite is not None:
-            events.append(NS(type="content_block_delta", delta=NS(type="citations_delta", citation=NS(document_index=cite))))
-        self.beta = NS(messages=NS(stream=lambda **kw: self._stream(kw, events, stop)))
+# --- chat flow against a fake Gemini server ------------------------------------
+class FakeGemini:
+    """Speaks the real wire format, so request building and stream parsing are both exercised."""
 
-    def _stream(self, kw, events, stop):
-        self.calls.append(kw)
-        if self.error:
-            raise self.error
-        return FakeStream(events, stop)
+    def __init__(self, texts=(), stop="STOP", status=None):
+        self.texts, self.stop, self.status, self.calls = texts, stop, status or {}, []
+
+    def __call__(self, request):
+        model = request.url.path.split("/")[-1].split(":")[0]
+        self.calls.append((model, json.loads(request.content)))
+        if model in self.status:
+            return httpx.Response(self.status[model], json={"error": {"message": "x"}})
+        chunks = [{"candidates": [{"content": {"role": "model", "parts": [{"text": t}]}}]} for t in self.texts]
+        chunks.append({"candidates": [{"finishReason": self.stop}], "usageMetadata": {"promptTokenCount": 9}})
+        return httpx.Response(200, text="".join(f"data: {json.dumps(c)}\r\n\r\n" for c in chunks))
+
+
+def service_with(fake):
+    return ChatService(INDEX, Gemini("k", ["one", "two"], transport=httpx.MockTransport(fake)))
 
 
 def ask(service, question, session_id=None):
@@ -101,45 +96,53 @@ def text_of(events):
 
 
 def test_answer_streams_with_source_and_blocks_invented_price():
-    client = FakeClient(["Гэнэтийн ослын даатгал 45,000₮. ", "Хямдралтай нь 33,000₮. ", "Баярлалаа."], cite=4)
-    events = ask(ChatService(INDEX, client), "Гэнэтийн ослын даатгал ямар үнэтэй вэ?")
-    assert "45,000₮" in text_of(events) and "33,000" not in text_of(events)
+    fake = FakeGemini(["Гэнэтийн ослын даатгал 45,000₮ [5]. ", "Хямдралтай нь 33,000₮ [5]. ", "Баярлалаа."])
+    events = ask(service_with(fake), "Гэнэтийн ослын даатгал ямар үнэтэй вэ?")
+    assert "45,000₮." in text_of(events) and "33,000" not in text_of(events)
     done = events[-1]
-    assert done["meta"]["blocked"] == [33000] and done["sources"][0]["url"].endswith("/products/5")
+    assert done["meta"]["blocked"] == [33000] and [s["url"][-11:] for s in done["sources"]] == ["/products/5"]
 
 
-def test_follow_up_keeps_product_history_and_stable_cached_prefix():
-    client = FakeClient(["За."])
-    service = ChatService(INDEX, client)
+def test_follow_up_keeps_product_history_and_stable_prefix():
+    fake = FakeGemini(["За."])
+    service = service_with(fake)
     sid = ask(service, "Машины даатгалд мал мөргөвөл яах вэ?")[0]["session_id"]
     ask(service, "Хөдөө бол?", sid)
-    first, second = (c["messages"] for c in client.calls)
-    n = len(service.catalog)
-    assert first[0]["content"][:n] == second[0]["content"][:n]
-    assert [m["role"] for m in second] == ["user", "assistant", "user"]
-    assert any("Автомашины" in b.get("title", "") for b in second[-1]["content"])
-    assert sum("cache_control" in b for m in second for b in m["content"] if isinstance(b, dict)) == 1
+    first, second = (body for _, body in fake.calls)
+    assert first["systemInstruction"] == second["systemInstruction"]
+    assert [c["role"] for c in second["contents"]] == ["user", "model", "user"]
+    assert "Автомашины" in second["contents"][-1]["parts"][0]["text"]
 
 
 def test_repeated_first_question_is_served_from_cache():
-    client = FakeClient(["Сайн байна."])
-    service = ChatService(INDEX, client)
+    fake = FakeGemini(["Сайн байна."])
+    service = service_with(fake)
     ask(service, "Танай хаяг?")
-    assert ask(service, "танай хаяг")[-1]["meta"]["cached"] and len(client.calls) == 1
+    assert ask(service, "танай хаяг")[-1]["meta"]["cached"] and len(fake.calls) == 1
 
 
-def test_refusal_and_api_error_give_a_readable_message():
-    assert "7575-2000" in text_of(ask(ChatService(INDEX, FakeClient([], stop="refusal")), "x?"))
-    err = anthropic.RateLimitError("slow", response=httpx.Response(429, request=httpx.Request("POST", "http://x")), body=None)
-    service = ChatService(INDEX, FakeClient([], error=err))
+def test_next_model_answers_when_quota_is_used_up():
+    fake = FakeGemini(["За."], status={"one": 429})
+    assert ask(service_with(fake), "Сайн уу")[-1]["meta"]["model"] == "two"
+
+
+@pytest.mark.parametrize("status,expected,calls", [(429, "хязгаар", 2), (503, "саатал", 2), (403, "түлхүүр", 1), (400, "саатал", 1)])
+def test_errors_are_readable_and_do_not_enter_history(status, expected, calls):
+    fake = FakeGemini(status={"one": status, "two": status})
+    service = service_with(fake)
     events = ask(service, "Сайн уу")
-    assert events[-1]["type"] == "error" and not service.sessions[events[0]["session_id"]].turns
+    assert events[-1]["type"] == "error" and expected in events[-1]["text"] and len(fake.calls) == calls
+    assert not service.sessions[events[0]["session_id"]].turns
+
+
+def test_blocked_answer_gives_a_referral():
+    assert "7575-2000" in text_of(ask(service_with(FakeGemini(stop="SAFETY")), "x?"))
 
 
 # --- http --------------------------------------------------------------------
 def test_http_works_without_credentials(monkeypatch):
-    monkeypatch.setattr(ChatService, "_make_client", staticmethod(lambda: None))
     from app.main import app
+    monkeypatch.setenv("GEMINI_API_KEY", "")
     with TestClient(app) as http:
         assert http.get("/api/health").json()["mode"] == "extract"
         assert "Мандал" in http.get("/").text

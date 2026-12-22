@@ -1,8 +1,7 @@
-"""Conversation flow: search -> Claude with citations -> number guard -> streamed events."""
+"""Conversation flow: search -> model with numbered sources -> guard -> streamed events."""
 from __future__ import annotations
 
 import logging
-import os
 import re
 import time
 import uuid
@@ -10,8 +9,7 @@ from collections import OrderedDict
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 
-import anthropic
-
+from .gemini import Gemini, ModelError
 from .guard import SentenceGate, evidence_numbers
 from .retrieval import Chunk, Index, detect_products
 
@@ -21,7 +19,6 @@ K = 7
 MAX_TURNS = 8
 MAX_SESSIONS = 2000
 CACHE_TTL = 3600
-FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
 SYSTEM = """You are the AI insurance advisor of Mandal Insurance (Мандал Даатгал ХК), Mongolia, talking with a customer in a chat window.
 
@@ -33,7 +30,8 @@ How you talk
 - Do not greet again after the first turn, and do not repeat the question back. If asked, say that you are an AI advisor, not a person.
 
 What you may state
-- Every fact about Mandal, its products, prices, limits, percentages, deadlines and procedures must come from the documents in this conversation. Cite them.
+- Every fact about Mandal, its products, prices, limits, percentages, deadlines and procedures must come from the numbered documents you are given.
+- End every sentence that states such a fact with the number of the document it came from, in square brackets: [3] or [3][8]. The customer does not see these numbers, so never mention documents by number in the text.
 - If the documents do not contain the answer, say plainly that Mandal's public information does not cover it and point to 7575-2000 or info@mandal.mn. A partial answer is fine: give the part that is documented and name the part that is not. Never fill a gap from general insurance knowledge.
 - Keep products apart. A condition of one product does not apply to another. Contract terms outrank marketing text; if two documents disagree, say so.
 - Do not calculate premiums or payouts, and do not estimate. Quote figures as the documents give them.
@@ -65,70 +63,41 @@ def plan_search(question: str, previous: set[int]) -> tuple[set[int], bool]:
     return (found, False) if found else (set(previous), bool(previous))
 
 
-def text_document(title: str, text: str) -> dict:
-    return {"type": "document", "title": title, "citations": {"enabled": True},
-            "source": {"type": "text", "media_type": "text/plain", "data": text}}
+def numbered(n: int, title: str, text: str) -> str:
+    return f'<document number="{n}" title="{title}">\n{text}\n</document>'
 
 
 class ChatService:
-    def __init__(self, index: Index | None = None, client: anthropic.AsyncAnthropic | None = None):
+    def __init__(self, index: Index | None = None, model: Gemini | None = None):
         self.index = index or Index()
-        self.model = os.getenv("MODEL", "claude-opus-5-6")
-        self.effort = os.getenv("EFFORT", "low")
-        self.client = client or self._make_client()
+        self.model = model or Gemini.from_env()
         self.sessions: OrderedDict[str, Session] = OrderedDict()
         self.cache: OrderedDict[str, tuple[float, str, list[dict]]] = OrderedDict()
         self.catalog, self.catalog_sources = self._build_catalog()
+        # Identical at the start of every request, so the provider's automatic prompt cache can reuse it.
+        self.system = SYSTEM + "\n\nDocuments that are always available:\n" + "\n".join(
+            numbered(i, src["title"], text) for i, (text, src) in enumerate(zip(self.catalog, self.catalog_sources), 1))
 
-    @staticmethod
-    def _make_client() -> anthropic.AsyncAnthropic | None:
-        try:
-            client = anthropic.AsyncAnthropic(timeout=60.0)
-            # The SDK also accepts an `ant auth login` profile, so ask it instead of checking one variable.
-            has_credentials = client.api_key or client.auth_token or getattr(client, "credentials", None)
-            return client if has_credentials else None
-        except anthropic.AnthropicError:
-            return None
-
-    def _build_catalog(self) -> tuple[list[dict], list[dict]]:
-        """A short sheet per product. Identical on every request, so it is served from the prompt cache."""
-        docs, sources = [], []
+    def _build_catalog(self) -> tuple[list[str], list[dict]]:
+        """A short sheet per product, plus contact details."""
+        texts, sources = [], []
         for p in self.index.products:
-            text = "\n".join([p["name"], p["subtitle"], "Онцлог:", *p["features"], "Хамгаалалт:", *p["coverage"],
-                              "Хамаарах эрсдэл:", *p["risks"], f"Вэб хуудас: {p['url']}"])
-            docs.append(text_document(f"{p['name']} – товч танилцуулга", text))
+            texts.append("\n".join([p["name"], p["subtitle"], "Онцлог:", *p["features"], "Хамгаалалт:", *p["coverage"],
+                                    "Хамаарах эрсдэл:", *p["risks"], f"Вэб хуудас: {p['url']}"]))
             sources.append({"title": p["name"], "url": p["url"]})
         contact = next(c for c in self.index.chunks if "Холбоо барих" in c.title)
-        docs.append(text_document(contact.title, contact.text))
-        sources.append({"title": contact.title, "url": contact.url})
-        docs[-1]["cache_control"] = {"type": "ephemeral", "ttl": "1h"}
-        return docs, sources
+        return texts + [contact.text], sources + [{"title": contact.title, "url": contact.url}]
 
     # --- request ---------------------------------------------------------------
-    def build_messages(self, session: Session, question: str, chunks: list[Chunk]) -> list[dict]:
-        current = [text_document(f"{c.title} › {c.section}", c.text) for c in chunks]
-        current.append({"type": "text", "text": question})
-        messages: list[dict] = []
+    def build_contents(self, session: Session, question: str, chunks: list[Chunk]) -> list[dict]:
+        contents = []
         for t in session.turns[-MAX_TURNS:]:
-            messages += [{"role": "user", "content": [{"type": "text", "text": t.question}]},
-                         {"role": "assistant", "content": t.answer}]
-        messages.append({"role": "user", "content": current})
-        messages[0]["content"] = self.catalog + messages[0]["content"]
-        return messages
-
-    def _params(self) -> dict:
-        return {"model": self.model, "output_config": {"effort": self.effort},
-                "system": [{"type": "text", "text": SYSTEM}]}
-
-    async def prewarm(self) -> None:
-        """Write the shared prompt prefix to the cache so the first customer does not wait for it."""
-        if not self.client:
-            return
-        try:
-            await self.client.messages.create(max_tokens=0, messages=[
-                {"role": "user", "content": self.catalog + [{"type": "text", "text": "Сайн байна уу"}]}], **self._params())
-        except Exception as e:  # an optimisation only: never block startup
-            log.warning("prewarm skipped: %s", type(e).__name__)
+            contents += [{"role": "user", "parts": [{"text": t.question}]}, {"role": "model", "parts": [{"text": t.answer}]}]
+        first = len(self.catalog) + 1
+        docs = "\n".join(numbered(i, f"{c.title} › {c.section}", c.text) for i, c in enumerate(chunks, first))
+        contents.append({"role": "user", "parts": [
+            {"text": f"Documents found for this question:\n{docs}"}, {"text": f"Customer: {question}"}]})
+        return contents
 
     # --- conversation ----------------------------------------------------------
     def session(self, session_id: str | None) -> tuple[str, Session]:
@@ -159,7 +128,7 @@ class ChatService:
             _, answer, sources = cached
             meta["cached"], first = True, time.perf_counter()
             yield {"type": "text", "text": answer}
-        elif not self.client:
+        elif not self.model:
             answer, sources = self._extract(chunks)
             first = time.perf_counter()
             yield {"type": "text", "text": answer}
@@ -172,20 +141,11 @@ class ChatService:
                         yield event
                     else:
                         sources = event["sources"]
-            except anthropic.AuthenticationError:
-                yield {"type": "error", "text": "AI түлхүүр буруу эсвэл хүчингүй байна. .env файлаа шалгана уу."}
+            except ModelError as e:
+                log.error("model error: %s", e)
+                yield {"type": "error", "text": e.message}
                 return
-            except anthropic.RateLimitError:
-                yield {"type": "error", "text": "Ачаалал их байна. Хэдэн секундийн дараа дахин асууна уу."}
-                return
-            except anthropic.APIStatusError as e:
-                log.error("api error %s: %s", e.status_code, e.message)
-                yield {"type": "error", "text": "Түр саатал гарлаа. Дахин оролдох эсвэл 7575-2000 руу залгана уу."}
-                return
-            except anthropic.APIConnectionError:
-                yield {"type": "error", "text": "AI үйлчилгээтэй холбогдож чадсангүй. Интернэтээ шалгаад дахин оролдоно уу."}
-                return
-            if not session.turns and answer and meta.get("stop") == "end_turn" and not meta["blocked"]:
+            if not session.turns and answer and meta.get("stop") == "STOP" and not meta["blocked"]:
                 self.cache[key] = (time.time(), answer, sources)
                 while len(self.cache) > 500:
                     self.cache.popitem(last=False)
@@ -198,38 +158,29 @@ class ChatService:
         yield {"type": "done", "sources": sources, "meta": meta}
 
     async def _generate(self, session: Session, question: str, chunks: list[Chunk], meta: dict) -> AsyncIterator[dict]:
-        messages = self.build_messages(session, question, chunks)
+        contents = self.build_contents(session, question, chunks)
         documents = self.catalog_sources + [{"title": f"{c.title} › {c.section}", "url": c.url} for c in chunks]
-        evidence = [d["source"]["data"] for d in self.catalog] + [f"{c.title} {c.section} {c.text}" for c in chunks]
+        evidence = self.catalog + [f"{c.title} {c.section} {c.text}" for c in chunks]
         evidence += [question] + [x for t in session.turns for x in (t.question, t.answer)]
         gate = SentenceGate(evidence_numbers(*evidence))
-        cited: OrderedDict[str, dict] = OrderedDict()
-        wrote = False
+        wrote, stop, info = False, None, {}
 
-        async with self.client.beta.messages.stream(
-            max_tokens=16000, messages=messages, betas=[FALLBACK_BETA], fallbacks="default", **self._params()
-        ) as stream:
-            async for event in stream:
-                if event.type != "content_block_delta":
-                    continue
-                if event.delta.type == "text_delta":
-                    if text := gate.feed(event.delta.text):
-                        wrote = True
-                        yield {"type": "text", "text": text}
-                elif event.delta.type == "citations_delta":
-                    source = documents[event.delta.citation.document_index]
-                    cited.setdefault(source["url"], source)
-            final = await stream.get_final_message()
-
+        async for event in self.model.stream(self.system, contents):
+            if text := gate.feed(event.text):
+                wrote = True
+                yield {"type": "text", "text": text}
+            stop, info = event.stop or stop, event.info or info
         if rest := gate.flush():
             wrote = True
             yield {"type": "text", "text": rest}
-        if final.stop_reason == "refusal" or not wrote:
+        if not wrote or stop not in ("STOP", "MAX_TOKENS"):
             yield {"type": "text", "text": ("\n\n" if wrote else "") + REFUSED}
-        usage = final.usage
-        meta.update(stop=final.stop_reason, model=final.model, blocked=gate.blocked, cited=len(cited),
-                    input_tokens=usage.input_tokens, cache_read=usage.cache_read_input_tokens or 0,
-                    output_tokens=usage.output_tokens)
+
+        cited: OrderedDict[str, dict] = OrderedDict()
+        for n in gate.cited:
+            if 1 <= n <= len(documents):
+                cited.setdefault(documents[n - 1]["url"], documents[n - 1])
+        meta.update(stop=stop, blocked=gate.blocked, cited=len(cited), **info)
         yield {"type": "sources", "sources": list(cited.values())[:4]}
 
     @staticmethod

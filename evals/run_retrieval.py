@@ -13,7 +13,7 @@ from app.retrieval import Index  # noqa: E402
 
 def evaluate(index: Index, name: str = "questions.json") -> dict:
     rows = [r for r in json.loads((Path(__file__).parent / name).read_text(encoding="utf-8")) if not r.get("unanswerable")]
-    catalog = "\n".join(d["source"]["data"] for d in ChatService(index, client=object()).catalog)
+    catalog = "\n".join(ChatService(index).catalog)
     ranks, times, misses, in_context = [], [], [], 0
     for r in rows:
         start = time.perf_counter()

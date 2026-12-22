@@ -1,16 +1,16 @@
-"""End-to-end answer quality and latency. Calls the model, so it needs credentials and costs money.
+"""End-to-end answer quality and latency. Calls the model, so it needs GEMINI_API_KEY.
 
-python evals/run_answers.py                     # every question
-python evals/run_answers.py --limit 5
-MODEL=claude-haiku-5-5 python evals/run_answers.py   # compare models on the same questions
+python evals/run_answers.py --limit 5      # quick check
+python evals/run_answers.py                # every question, paced for the free tier
+python evals/run_answers.py --resume       # continue after the daily quota ran out
 """
 import argparse
 import asyncio
 import json
-import os
 import re
 import statistics
 import sys
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,13 +24,12 @@ from app.chat import ChatService  # noqa: E402
 DECLINE = re.compile(r"7575-2000|info@mandal\.mn|мэдээлэл (?:алга|байхгүй|олдсонгүй)|боломжгүй|хамаарахгүй|чадахгүй|зөвхөн", re.I)
 
 
-async def one(service: ChatService, row: dict, gate: asyncio.Semaphore) -> dict:
-    async with gate:
-        text, meta, error = "", {}, None
-        async for e in service.ask(None, row["q"]):
-            text += e["text"] if e["type"] == "text" else ""
-            meta = e.get("meta", meta)
-            error = e["text"] if e["type"] == "error" else error
+async def one(service: ChatService, row: dict) -> dict:
+    text, meta, error = "", {}, None
+    async for e in service.ask(None, row["q"]):
+        text += e["text"] if e["type"] == "text" else ""
+        meta = e.get("meta", meta)
+        error = e["text"] if e["type"] == "error" else error
     if row.get("unanswerable"):
         ok = bool(DECLINE.search(text)) and not meta.get("blocked")
     else:
@@ -42,15 +41,24 @@ async def one(service: ChatService, row: dict, gate: asyncio.Semaphore) -> dict:
 async def main() -> None:
     args = argparse.ArgumentParser()
     args.add_argument("--limit", type=int)
-    limit = args.parse_args().limit
+    args.add_argument("--pause", type=float, default=6.5, help="seconds between question starts")
+    args.add_argument("--resume", action="store_true", help="keep earlier answers, ask only what is missing")
+    opts = args.parse_args()
     service = ChatService()
-    if not service.client:
-        sys.exit("AI түлхүүр алга. .env файлд ANTHROPIC_API_KEY оруулна уу.")
+    if not service.model:
+        sys.exit("AI түлхүүр алга. .env файлд GEMINI_API_KEY оруулна уу.")
     rows = [r for n in ("questions.json", "heldout.json")
-            for r in json.loads((ROOT / "evals" / n).read_text(encoding="utf-8"))][:limit]
-    await service.prewarm()
-    gate = asyncio.Semaphore(4)
-    results = await asyncio.gather(*(one(service, r, gate) for r in rows))
+            for r in json.loads((ROOT / "evals" / n).read_text(encoding="utf-8"))][:opts.limit]
+    path = ROOT / "evals" / "results" / "answers.json"
+    earlier = {r["q"]: r for r in json.loads(path.read_text(encoding="utf-8")) if not r["error"]} if opts.resume and path.exists() else {}
+
+    async def later(n: int, row: dict) -> dict:
+        await asyncio.sleep(n * opts.pause)
+        return await one(service, row)
+
+    todo = [r for r in rows if r["q"] not in earlier]
+    fresh = {r["q"]: r for r in await asyncio.gather(*(later(n, r) for n, r in enumerate(todo)))}
+    results = [fresh.get(r["q"]) or earlier[r["q"]] for r in rows]
     for kind in ("fact", "decline"):
         group = [r for r in results if r["kind"] == kind]
         if group:
@@ -65,9 +73,8 @@ async def main() -> None:
     for r in results:
         if not r["ok"]:
             print(f"\nCHECK  {r['q']}\n  {r['error'] or r['answer']}")
-    out = ROOT / "evals" / "results"
-    out.mkdir(exist_ok=True)
-    path = out / f"{service.model}-{os.getenv('EFFORT', 'low')}.json"
+    print("models:", dict(Counter(r["meta"].get("model") for r in done)))
+    path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps(results, ensure_ascii=False, indent=1), encoding="utf-8")
     print(f"\nБүх хариулт: {path}")
 

@@ -2,6 +2,7 @@
 
 In insurance the most damaging hallucination is a wrong amount, percentage or deadline. Text is
 released sentence by sentence; a sentence with a figure that is not in the sources is withheld.
+Source markers such as [3] are collected and removed on the way.
 """
 from __future__ import annotations
 
@@ -13,7 +14,9 @@ _NUM = re.compile(r"\d{1,3}(?:[,\u00a0 ]\d{3})+(?!\d)|\d+(?:\.\d+)?")
 _SCALE = [("их наяд", 10**12), ("тэрбум", 10**9), ("сая", 10**6), ("мянга", 10**3), ("мянган", 10**3)]
 _UNIT = re.compile(r"\s*(?:%|₮|\$|хувь|төг|ам\.?\s?дол|дол|хоног|өдөр|өдр|цаг|сар|жил|нас|мян|сая|тэрбум|минут)", re.I)
 _LIST_MARKER = re.compile(r"^\s*(?:[-*•]\s*)?(?:\*\*)?\d{1,2}[.)]\s", re.M)
-_BOUNDARY = re.compile(r"\n+|(?<=[^\d\s][.!?…])\s+|(?<=\d%[.!?])\s+")
+_MARKER = re.compile(r"\s*\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]")
+# A marker can follow the full stop ("... 80%. [3] Next"), so it belongs to the sentence before it.
+_BOUNDARY = re.compile(r"\n+|(?:(?<=[^\d\s][.!?…])|(?<=\d%[.!?])|(?<=\]))\s+(?!\s*\[)")
 
 
 def _numbers(text: str) -> list[tuple[float, float, bool]]:
@@ -48,10 +51,14 @@ class SentenceGate:
 
     def __init__(self, allowed: set[float]):
         self.allowed, self.buf, self.blocked, self._noticed = allowed, "", [], False
+        self.cited: list[int] = []
 
     def _check(self, sentence: str) -> str:
+        markers = [int(n) for m in _MARKER.finditer(sentence) for n in m.group(1).split(",")]
+        sentence = _MARKER.sub("", sentence)
         bad = unsupported(sentence, self.allowed)
         if not bad:
+            self.cited += markers
             return sentence
         self.blocked += bad
         end = re.search(r"\s*$", sentence).group()

@@ -1,10 +1,8 @@
 """HTTP layer.  Run: uvicorn app.main:app"""
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
-import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -25,12 +23,9 @@ STATIC = Path(__file__).parent / "static"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     app.state.chat = ChatService()
-    warm = None
-    if os.getenv("PREWARM", "1") == "1":
-        warm = asyncio.create_task(app.state.chat.prewarm())
     yield
-    if warm:
-        warm.cancel()
+    if app.state.chat.model:
+        await app.state.chat.model.close()
 
 
 app = FastAPI(title="Мандал даатгалын AI зөвлөх", lifespan=lifespan)
@@ -54,7 +49,8 @@ async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
 @app.get("/api/health")
 async def health(request: Request) -> dict:
     service: ChatService = request.app.state.chat
-    return {"ok": True, "mode": "ai" if service.client else "extract", "model": service.model,
+    return {"ok": True, "mode": "ai" if service.model else "extract",
+            "models": service.model.models if service.model else [],
             "chunks": len(service.index.chunks), "data_fetched_at": service.index.fetched_at}
 
 
