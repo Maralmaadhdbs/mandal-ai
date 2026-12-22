@@ -19,12 +19,36 @@ const Voice = (() => {
     return Math.sqrt(data.reduce((sum, x) => sum + x * x, 0) / data.length);
   }
 
+  // Writes the words on screen while they are being said, using the browser's own recogniser.
+  // It is only a preview: the question that gets asked comes from /api/transcribe.
+  // Phones give the microphone to one listener at a time, so there it would silence the recording.
+  // Edge is left out because its recogniser got nearly every Mongolian word wrong when tried.
+  function captions() {
+    const Recogniser = window.SpeechRecognition || window.webkitSpeechRecognition;
+    el("vlive").textContent = "";
+    if (!Recogniser || /Android|iPhone|iPad|Edg\//.test(navigator.userAgent)) return () => {};
+    const r = new Recogniser(), started = performance.now();
+    let live = true, before = "", now = "";
+    r.lang = "mn-MN"; r.continuous = r.interimResults = true;
+    r.onresult = e => {
+      if (!live) return;
+      now = [...e.results].map(x => x[0].transcript.trim()).join(" ");
+      el("vlive").textContent = `${before} ${now}`.trim(); el("vlive").scrollTop = 1e6;
+    };
+    r.onerror = e => { if (e.error !== "no-speech") live = false; }; // unsupported or offline: carry on without it
+    const begin = () => { try { r.start(mic.getAudioTracks()[0]); } catch { live = false; } };
+    r.onend = () => { if (live && performance.now() - started < MAX) { before = `${before} ${now}`.trim(); now = ""; setTimeout(() => live && begin(), 200); } };
+    begin();
+    return () => { live = false; try { r.abort(); } catch { /* never started */ } };
+  }
+
   // Records until the speaker pauses. Returns null when nobody spoke.
   async function listen(mine) {
     show("listen", "Сонсож байна… ярина уу");
     const rec = new MediaRecorder(mic), parts = [], ended = new Promise(r => rec.onstop = r);
     rec.ondataavailable = e => parts.push(e.data);
     rec.start();
+    const quiet = captions();
     const begin = performance.now();
     let floor = 0.01, spoken = 0, last = 0, before = begin;
     while (on && mine === turn) {
@@ -39,7 +63,7 @@ const Voice = (() => {
       if (spoken <= MIN_SPEECH && now - begin > WAIT) break;
       if (now - begin > MAX) break;
     }
-    rec.stop(); await ended;
+    quiet(); rec.stop(); await ended;
     return on && mine === turn && spoken > MIN_SPEECH ? new Blob(parts, { type: rec.mimeType }) : null;
   }
 
@@ -102,6 +126,7 @@ const Voice = (() => {
         const { text } = await (await check(await fetch("/api/transcribe", { method: "POST", body: await wav(clip) }))).json();
         if (!on || mine !== turn) return;
         if (!text) { show("think", "Сайн сонсогдсонгүй, дахин хэлнэ үү."); await sleep(1200); continue; }
+        el("vlive").textContent = ""; // the question now stands in the chat
         show("think", "Хариулт бэлдэж байна…");
         if (!await ask(text, true)) return stop();
         if (!on || mine !== turn) return;

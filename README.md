@@ -31,7 +31,7 @@ Open **http://localhost:8000**.
 
 - **No key?** The app still starts. It then shows the most relevant official passages word for word, without conversation. `GET /api/health` reports `"mode": "ai"` or `"extract"`.
 - **"Асуултын хязгаар" message?** The free tier limits questions per minute and per day. The app already tries three free models in turn. Your limits are shown in [AI Studio](https://aistudio.google.com/rate-limit).
-- **Voice.** Press `🎤 Ярих`, allow the microphone and speak. It answers aloud and then listens again. Browsers allow the microphone only on `localhost` or HTTPS.
+- **Voice.** Press `🎤 Ярих`, allow the microphone and speak. Your words appear while you speak (desktop Chrome only; Chrome recognises this preview with Google's online service, and the question itself comes from Gemini. Edge was tried and got most Mongolian words wrong, so the preview is off there). It answers aloud and then listens again. Browsers allow the microphone only on `localhost` or HTTPS.
 - The collected website data is included in `data/kb.json`, so no crawling is needed. To refresh it, run `python scripts/ingest.py` and restart.
 
 Things to try: `Осол болчихлоо, одоо яах вэ?`, `mashinii daatgald mal murguvul heden huvi olgoh ve` (Latin typing), then the follow-up `Хөдөө бол?`.
