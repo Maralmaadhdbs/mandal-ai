@@ -8,7 +8,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
@@ -16,8 +16,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s
 logging.getLogger("httpx").setLevel(logging.WARNING)
 
 from .chat import ChatService  # noqa: E402  (reads the environment)
+from .gemini import ModelError  # noqa: E402
 
 STATIC = Path(__file__).parent / "static"
+MAX_AUDIO = 2_000_000  # bytes, about a minute of 16 kHz WAV
 
 
 @asynccontextmanager
@@ -34,16 +36,64 @@ app = FastAPI(title="Мандал даатгалын AI зөвлөх", lifespan=
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=2000, pattern=r"\S")
     session_id: str | None = Field(default=None, max_length=64)
+    voice: bool = False
+
+
+class SpeakRequest(BaseModel):
+    session_id: str = Field(max_length=64)
 
 
 @app.post("/api/chat")
 async def chat(body: ChatRequest, request: Request) -> StreamingResponse:
     async def events():
-        async for event in request.app.state.chat.ask(body.session_id, body.message):
+        async for event in request.app.state.chat.ask(body.session_id, body.message, body.voice):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(events(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+def failed(status: int, text: str) -> JSONResponse:
+    return JSONResponse({"error": text}, status_code=status)
+
+
+@app.post("/api/transcribe")
+async def transcribe(request: Request):
+    model = request.app.state.chat.model
+    if not model:
+        return failed(503, "Дуут яриа AI түлхүүр шаарддаг.")
+    audio = b""
+    async for part in request.stream():
+        audio += part
+        if len(audio) > MAX_AUDIO:
+            return failed(413, "Бичлэг хэт урт байна.")
+    if audio[:4] != b"RIFF":
+        return failed(415, "Дууны бичлэг уншигдсангүй.")
+    try:
+        return {"text": (await model.transcribe(audio))[:2000]}
+    except ModelError as e:
+        return failed(503, e.message)
+
+
+@app.post("/api/speak")
+async def speak(body: SpeakRequest, request: Request):
+    """Reads the last answer of a session. It takes no text, so it cannot be made to say anything else."""
+    service: ChatService = request.app.state.chat
+    text = service.last_answer(body.session_id)
+    if not service.model or not text:
+        return failed(404, "Унших хариулт алга.")
+    audio = service.model.speak(text)
+    try:
+        first = await anext(audio)  # a failure here can still be reported as an error
+    except (ModelError, StopAsyncIteration) as e:
+        return failed(503, getattr(e, "message", "Дуу үүсгэж чадсангүй."))
+
+    async def rest():
+        yield first
+        async for piece in audio:
+            yield piece
+
+    return StreamingResponse(rest(), media_type="application/octet-stream")
 
 
 @app.get("/api/health")
@@ -51,7 +101,12 @@ async def health(request: Request) -> dict:
     service: ChatService = request.app.state.chat
     return {"ok": True, "mode": "ai" if service.model else "extract",
             "models": service.model.models if service.model else [],
-            "chunks": len(service.index.chunks), "data_fetched_at": service.index.fetched_at}
+            "voice": bool(service.model), "chunks": len(service.index.chunks), "data_fetched_at": service.index.fetched_at}
+
+
+@app.get("/voice.js")
+async def voice_script() -> FileResponse:
+    return FileResponse(STATIC / "voice.js")
 
 
 @app.get("/")

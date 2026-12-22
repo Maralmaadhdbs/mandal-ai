@@ -25,6 +25,13 @@ main{flex:1;overflow-y:auto}
 footer{background:var(--card);border-top:1px solid var(--line);padding:12px 16px}
 form{max-width:760px;margin:0 auto;display:flex;gap:8px}
 textarea{flex:1;resize:none;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;max-height:140px}
+[hidden]{display:none!important}
+#mic{background:none;border:1px solid var(--line);color:inherit}
+#voice{max-width:760px;margin:0 auto 10px;display:flex;align-items:center;gap:12px}#vtext{flex:1}
+#vdot{width:14px;height:14px;border-radius:50%;background:var(--soft)}[data-state=listen] #vdot{background:#d0342c}[data-state=speak] #vdot{background:#1f9d63}
+#voice button{border:1px solid var(--line);background:none;border-radius:8px;padding:6px 12px}
+#vnote{max-width:760px;margin:0 auto 10px;color:#b3261e}
+@media (prefers-color-scheme:dark){#vnote,.err{color:#ff9d94}}
 form button{border:0;border-radius:10px;background:#123c7c;color:#fff;padding:0 18px}form button:disabled{opacity:.5;cursor:default}
 :focus-visible{outline:2px solid var(--brand);outline-offset:2px}
 .note{max-width:760px;margin:8px auto 0;font-size:12px;color:var(--soft)}
@@ -33,8 +40,10 @@ form button{border:0;border-radius:10px;background:#123c7c;color:#fff;padding:0 
 <body>
 <header><div><b>Мандал даатгалын AI зөвлөх</b><small>mandal.mn-ийн нийтэд ил мэдээлэлд тулгуурлана</small></div><button id="new" type="button">Шинэ яриа</button></header>
 <main><div id="log" aria-live="polite"></div></main>
-<footer><form id="f"><textarea id="q" rows="1" maxlength="2000" placeholder="Асуултаа бичээрэй" aria-label="Асуулт"></textarea><button id="send">Илгээх</button></form>
-<div class="note">Туршилтын хувилбар, Мандал даатгалын албан ёсны суваг биш. Эцсийн нөхцөлийг гэрээ тодорхойлно. Лавлах: 7575-2000. Регистр, утасны дугаар зэрэг хувийн мэдээллээ бүү бичээрэй: асуулт Google-ийн үнэгүй AI үйлчилгээгээр дамжина.</div></footer>
+<footer><div id="voice" hidden><span id="vdot"></span><span id="vtext" role="status"></span><button id="vskip" type="button" hidden>Таслах</button><button id="vstop" type="button">Дуусгах</button></div>
+<div id="vnote" role="alert" hidden></div>
+<form id="f"><textarea id="q" rows="1" maxlength="2000" placeholder="Асуултаа бичээрэй" aria-label="Асуулт"></textarea><button id="mic" type="button" hidden>🎤 Ярих</button><button id="send">Илгээх</button></form>
+<div class="note">Туршилтын хувилбар, Мандал даатгалын албан ёсны суваг биш. Эцсийн нөхцөлийг гэрээ тодорхойлно. Лавлах: 7575-2000. Регистр, утасны дугаар зэрэг хувийн мэдээллээ бүү бичээрэй: асуулт, дуу хоолой Google-ийн үнэгүй AI үйлчилгээгээр дамжина.</div></footer>
 <script>
 const $=id=>document.getElementById(id),log=$("log"),q=$("q");
 const IDEAS=["Гадаад аяллын даатгал юу юуг хамгаалдаг вэ?","Осол болчихлоо, одоо яах вэ?","Хүүхдийн даатгалын багцууд юугаараа ялгаатай вэ?","Машины даатгалд ямар үед нөхөн төлбөр олгохгүй вэ?"];
@@ -59,12 +68,12 @@ const down=()=>{const m=document.querySelector("main");m.scrollTop=m.scrollHeigh
 function start(){run++;session=null;busy=false;$("send").disabled=false;log.innerHTML="";
   add("bot","<p>Сайн байна уу! Би Мандал даатгалын AI зөвлөх. Даатгалын бүтээгдэхүүн, хамгаалалт, нөхөн төлбөрийн талаар асуугаарай.</p>");
   const box=add("");box.id="ideas";IDEAS.forEach(t=>{const b=document.createElement("button");b.type="button";b.textContent=t;b.onclick=()=>ask(t);box.append(b)});q.focus()}
-async function ask(text){
-  text=text.trim();if(!text||busy)return;busy=true;$("send").disabled=true;const mine=run;
+async function ask(text,voice=false){ // true when an answer arrived
+  let ok=false;text=text.trim();if(!text||busy)return ok;busy=true;$("send").disabled=true;const mine=run;
   $("ideas")?.remove();add("me",esc(text));const bot=add("bot",'<p class="wait">Мэдээлэл шалгаж байна…</p>');down();
   let answer="";const fail=t=>{bot.insertAdjacentHTML("beforeend",`<p class="err">${esc(t)}</p>`)};
   try{
-    const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:text,session_id:session})});
+    const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:text,session_id:session,voice})});
     if(!r.ok)throw 0;
     const reader=r.body.getReader(),dec=new TextDecoder();let buf="";
     for(;;){const{done,value}=await reader.read();if(done||mine!==run)break;buf+=dec.decode(value,{stream:true});
@@ -72,14 +81,16 @@ async function ask(text){
         if(e.type=="session")session=e.session_id;
         else if(e.type=="text"){answer+=e.text;bot.innerHTML=render(answer);down()}
         else if(e.type=="error"){bot.querySelector(".wait")?.remove();fail(e.text)}
-        else if(e.type=="done"&&e.sources.length){const s=document.createElement("div");s.className="src";s.append("Эх сурвалж:");
+        else if(e.type=="done"){ok=true;if(!e.sources.length)continue;const s=document.createElement("div");s.className="src";s.append("Эх сурвалж:");
           e.sources.forEach(x=>{const a=document.createElement("a");a.href=x.url;a.target="_blank";a.rel="noopener";a.textContent=x.title;s.append(a)});bot.append(s);down()}}}
   }catch{if(mine===run){bot.querySelector(".wait")?.remove();fail("Серверт холбогдож чадсангүй. Дахин оролдоно уу.")}}
-  if(mine===run){busy=false;$("send").disabled=false;q.focus()}}
+  if(mine===run){busy=false;$("send").disabled=false;if(!voice)q.focus()}
+  return ok}
 $("f").onsubmit=e=>{e.preventDefault();if(busy)return;const t=q.value;q.value="";q.style.height="";ask(t)};
 q.onkeydown=e=>{if(e.key=="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("f").requestSubmit()}};
 q.oninput=()=>{q.style.height="auto";q.style.height=q.scrollHeight+"px"};
-$("new").onclick=start;start();
+$("new").onclick=()=>{Voice.stop();start()};start();
 </script>
+<script src="/voice.js"></script>
 </body>
 </html>

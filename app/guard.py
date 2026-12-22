@@ -14,6 +14,9 @@ _NUM = re.compile(r"\d{1,3}(?:[,\u00a0 ]\d{3})+(?!\d)|\d+(?:\.\d+)?")
 _SCALE = [("их наяд", 10**12), ("тэрбум", 10**9), ("сая", 10**6), ("мянга", 10**3), ("мянган", 10**3)]
 _UNIT = re.compile(r"\s*(?:%|₮|\$|хувь|төг|ам\.?\s?дол|дол|хоног|өдөр|өдр|цаг|сар|жил|нас|мян|сая|тэрбум|минут)", re.I)
 _LIST_MARKER = re.compile(r"^\s*(?:[-*•]\s*)?(?:\*\*)?\d{1,2}[.)]\s", re.M)
+# "102" once came back as "нэг зуу" in a spoken answer. Spelled-out figures cannot be checked, so they are not let through.
+_SPELLED = re.compile(r"(?<!\w)(?<!\d )(?:арав|арван|хорь|хорин|гуч|гучин|дөч|дөчин|тавь|тавин|жар|жаран|дал|далан|ная|наян|ер|ерэн"
+                      r"|зуу|зуун|мянга|мянган|сая)(?!\w)", re.I)
 _MARKER = re.compile(r"\s*\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]")
 # A marker can follow the full stop ("... 80%. [3] Next"), so it belongs to the sentence before it.
 _BOUNDARY = re.compile(r"\n+|(?:(?<=[^\d\s][.!?…])|(?<=\d%[.!?])|(?<=\]))\s+(?!\s*\[)")
@@ -49,7 +52,8 @@ def unsupported(sentence: str, allowed: set[float]) -> list[float]:
 class SentenceGate:
     """Buffers streamed text and releases complete sentences whose figures are all supported."""
 
-    def __init__(self, allowed: set[float]):
+    def __init__(self, allowed: set[float], spelled: bool = True):
+        self.spelled = spelled  # whether figures written as words are acceptable
         self.allowed, self.buf, self.blocked, self._noticed = allowed, "", [], False
         self.cited: list[int] = []
 
@@ -57,6 +61,8 @@ class SentenceGate:
         markers = [int(n) for m in _MARKER.finditer(sentence) for n in m.group(1).split(",")]
         sentence = _MARKER.sub("", sentence)
         bad = unsupported(sentence, self.allowed)
+        if not self.spelled:
+            bad = bad + _SPELLED.findall(sentence)
         if not bad:
             self.cited += markers
             return sentence

@@ -1,0 +1,136 @@
+// Hands-free conversation: listen -> transcribe -> answer -> speak -> listen again.
+// Uses ask(text, voice) and the session variable from index.html.
+const Voice = (() => {
+  const SILENCE = 1100, MIN_SPEECH = 250, WAIT = 15000, MAX = 30000; // milliseconds
+  const MIC_ERRORS = {
+    NotAllowedError: "Микрофон хаалттай байна. Хаягийн мөрний зүүн талын дүрс дээр дарж Microphone-ийг Allow болгоод хуудсаа дахин ачаална уу. Болохгүй бол Windows-ийн Settings › Privacy & security › Microphone-ийг асаана уу.",
+    NotFoundError: "Микрофон олдсонгүй. Чихэвч эсвэл микрофоноо залгаад дахин дарна уу.",
+    NotReadableError: "Микрофоныг өөр програм ашиглаж байна. Тэр програмаа хаагаад дахин дарна уу.",
+  };
+  const el = id => document.getElementById(id);
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  let ctx, mic, meter, on = false, turn = 0, stopPlaying = null;
+
+  const show = (state, text) => { el("voice").dataset.state = state; el("vtext").textContent = text; el("vskip").hidden = state !== "speak"; };
+
+  function level() {
+    const data = new Float32Array(meter.fftSize);
+    meter.getFloatTimeDomainData(data);
+    return Math.sqrt(data.reduce((sum, x) => sum + x * x, 0) / data.length);
+  }
+
+  // Records until the speaker pauses. Returns null when nobody spoke.
+  async function listen(mine) {
+    show("listen", "Сонсож байна… ярина уу");
+    const rec = new MediaRecorder(mic), parts = [], ended = new Promise(r => rec.onstop = r);
+    rec.ondataavailable = e => parts.push(e.data);
+    rec.start();
+    const begin = performance.now();
+    let floor = 0.01, spoken = 0, last = 0, before = begin;
+    while (on && mine === turn) {
+      await sleep(40);
+      const now = performance.now(), v = level();
+      el("vdot").style.transform = `scale(${1 + Math.min(v * 12, 1)})`;
+      if (v > Math.max(0.012, floor * 3)) { spoken += now - before; last = now; }
+      else floor = floor * 0.95 + v * 0.05; // follow the room noise
+      before = now;
+      if (spoken > MIN_SPEECH && now - last > SILENCE) break;
+      if (spoken <= MIN_SPEECH && now - begin > WAIT) break;
+      if (now - begin > MAX) break;
+    }
+    rec.stop(); await ended;
+    return on && mine === turn && spoken > MIN_SPEECH ? new Blob(parts, { type: rec.mimeType }) : null;
+  }
+
+  // Browsers record in different formats, so everything is sent as 16 kHz mono WAV.
+  async function wav(blob) {
+    const audio = await ctx.decodeAudioData(await blob.arrayBuffer());
+    const off = new OfflineAudioContext(1, Math.ceil(audio.duration * 16000), 16000), src = off.createBufferSource();
+    src.buffer = audio; src.connect(off.destination); src.start();
+    const x = (await off.startRendering()).getChannelData(0), v = new DataView(new ArrayBuffer(44 + x.length * 2));
+    const str = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
+    str(0, "RIFF"); v.setUint32(4, 36 + x.length * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
+    v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, x.length * 2, true);
+    x.forEach((s, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 32767, true));
+    return new Blob([v], { type: "audio/wav" });
+  }
+
+  async function check(res) {
+    if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || "Серверт холбогдож чадсангүй.");
+    return res;
+  }
+
+  // Plays 24 kHz PCM while it is still arriving.
+  async function speak(mine) {
+    const stop = new AbortController(), sources = new Set();
+    let skipped = false;
+    stopPlaying = () => { skipped = true; stop.abort(); sources.forEach(s => s.stop()); };
+    try {
+      const res = await check(await fetch("/api/speak", { method: "POST", signal: stop.signal,
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: session }) }));
+      const reader = res.body.getReader();
+      let at = 0, rest = new Uint8Array(0);
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done || !on || mine !== turn) break;
+        const bytes = new Uint8Array(rest.length + value.length); bytes.set(rest); bytes.set(value, rest.length);
+        const n = bytes.length >> 1; rest = bytes.slice(n * 2); // a chunk can end in the middle of a sample
+        if (!n) continue;
+        const pcm = new DataView(bytes.buffer), buf = ctx.createBuffer(1, n, 24000), out = buf.getChannelData(0);
+        for (let i = 0; i < n; i++) out[i] = pcm.getInt16(i * 2, true) / 32768;
+        const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+        if (!at) show("speak", "Хариулж байна…");
+        at = Math.max(at, ctx.currentTime + 0.08); src.start(at); at += buf.duration;
+        sources.add(src); src.onended = () => sources.delete(src);
+      }
+      while (sources.size && !skipped && on && mine === turn) await sleep(60);
+    } catch (e) { if (!skipped) throw e; }
+    finally { stopPlaying = null; }
+  }
+
+  async function loop() {
+    const mine = ++turn;
+    try {
+      while (on && mine === turn) {
+        const clip = await listen(mine);
+        if (!on || mine !== turn) return;
+        if (!clip) return stop("Дуу сонсогдсонгүй. Дахин ярих бол «Ярих» товчийг дарна уу.");
+        show("think", "Ойлгож байна…");
+        const { text } = await (await check(await fetch("/api/transcribe", { method: "POST", body: await wav(clip) }))).json();
+        if (!on || mine !== turn) return;
+        if (!text) { show("think", "Сайн сонсогдсонгүй, дахин хэлнэ үү."); await sleep(1200); continue; }
+        show("think", "Хариулт бэлдэж байна…");
+        if (!await ask(text, true)) return stop();
+        if (!on || mine !== turn) return;
+        await speak(mine);
+        await sleep(200); // let the speaker fall silent before listening
+      }
+    } catch (e) { if (mine === turn) stop(e.message || "Дуут яриа тасарлаа. Дахин оролдоно уу."); }
+  }
+
+  async function start() {
+    try {
+      ctx = new AudioContext(); // must be created by the click, otherwise browsers block sound
+      mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    } catch (e) { ctx?.close(); return notice(MIC_ERRORS[e.name] || `Микрофон нээгдсэнгүй (${e.name}).`); }
+    meter = ctx.createAnalyser(); meter.fftSize = 1024; ctx.createMediaStreamSource(mic).connect(meter);
+    on = true; notice(""); el("voice").hidden = false; el("mic").hidden = true; loop();
+  }
+
+  function stop(message = "") {
+    if (!on) return;
+    on = false; turn++; stopPlaying?.(); mic.getTracks().forEach(t => t.stop()); ctx.close();
+    el("voice").hidden = true; el("mic").hidden = false; notice(message);
+  }
+
+  const notice = text => { el("vnote").textContent = text; el("vnote").hidden = !text; };
+
+  async function init() {
+    const health = await (await fetch("/api/health")).json();
+    if (!health.voice || !navigator.mediaDevices || !window.MediaRecorder) return;
+    el("mic").hidden = false; el("mic").onclick = start; el("vstop").onclick = () => stop(); el("vskip").onclick = () => stopPlaying?.();
+  }
+  init().catch(() => {});
+  return { stop };
+})();

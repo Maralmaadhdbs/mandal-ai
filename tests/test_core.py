@@ -64,6 +64,15 @@ def test_source_markers_are_collected_and_hidden():
     assert gate.cited == [3, 4, 5, 2, 6]  # the withheld sentence does not count as sourced
 
 
+def test_spoken_answers_may_not_spell_out_figures():
+    text = "Цагдаагийн нэг зуу дугаарт залга. Нийт 5 сая төгрөг. Ерөнхийдөө 2 багц бий."
+    allowed = evidence_numbers("5 сая төгрөг, 2 багц")
+    strict, normal = SentenceGate(allowed, spelled=False), SentenceGate(allowed)
+    out = strict.feed(text) + strict.flush()
+    assert "зуу" not in out and "5 сая" in out and "2 багц" in out and strict.blocked == ["зуу"]
+    assert "нэг зуу" in normal.feed(text) + normal.flush()
+
+
 # --- chat flow against a fake Gemini server ------------------------------------
 class FakeGemini:
     """Speaks the real wire format, so request building and stream parsing are both exercised."""
@@ -168,6 +177,20 @@ def test_blocked_answer_gives_a_referral():
     assert "7575-2000" in text_of(ask(service_with(FakeGemini(stop="SAFETY")), "x?"))
 
 
+def test_voice_question_asks_for_a_spoken_answer_and_is_cached_apart():
+    fake = FakeGemini(["За **сайн**."])
+    service = service_with(fake)
+
+    async def run(voice):
+        return [e async for e in service.ask(None, "Танай хаяг?", voice)]
+    asyncio.run(run(False))
+    events = asyncio.run(run(True))
+    assert len(fake.calls) == 2 and "read aloud" in json.dumps(fake.calls[1][1])
+    assert "read aloud" not in json.dumps(fake.calls[0][1])
+    assert service.last_answer(events[0]["session_id"]) == "За  сайн ."
+    assert service.last_answer("unknown") == ""
+
+
 # --- http --------------------------------------------------------------------
 def test_http_works_without_credentials(monkeypatch):
     from app.main import app
@@ -179,3 +202,32 @@ def test_http_works_without_credentials(monkeypatch):
         assert "Мөндөр" in body and '"done"' in body
         assert http.post("/api/chat", json={"message": "   "}).status_code == 422
         assert http.post("/api/chat", json={"message": "a" * 2001}).status_code == 422
+
+
+def test_http_voice(monkeypatch):
+    from app.main import app
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+
+    def google(request):
+        if "transcribe" in request.url.path:
+            part = {"text": " Сайн уу "}
+        elif "lite-tts" in request.url.path:
+            return httpx.Response(429, json={})
+        elif "tts" in request.url.path:
+            part = {"inlineData": {"mimeType": "audio/l16", "data": "AAEC"}}
+        else:
+            part = {"text": "Сайн."}
+        chunk = {"candidates": [{"content": {"parts": [part]}, "finishReason": "STOP"}]}
+        return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\n")
+
+    with TestClient(app) as http:
+        assert http.post("/api/transcribe", content=b"RIFFxx").status_code == 503
+        app.state.chat = service_with(google)
+        assert http.get("/api/health").json()["voice"] and "listen" in http.get("/voice.js").text
+        assert http.post("/api/transcribe", content=b"RIFFxx").json() == {"text": "Сайн уу"}
+        assert http.post("/api/transcribe", content=b"<html>").status_code == 415
+        assert http.post("/api/transcribe", content=b"RIFF" + b"0" * 2_000_001).status_code == 413
+        assert http.post("/api/speak", json={"session_id": "none"}).status_code == 404
+        reply = http.post("/api/chat", json={"message": "Сайн уу", "voice": True}).text
+        sid = json.loads(reply.split("\n")[0][5:])["session_id"]
+        assert http.post("/api/speak", json={"session_id": sid}).content == b"\x00\x01\x02"

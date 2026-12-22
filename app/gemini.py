@@ -6,6 +6,7 @@ tried in order: when one is out of quota, failing or slow to start, the next one
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -18,6 +19,9 @@ log = logging.getLogger("mandal")
 
 BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_MODELS = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-helium"
+HEAR_MODELS = ["gemini-transcribe-1", "gemini-3.5-transcribe"]
+SPEAK_MODELS = ["gemini-3.8-flash-lite-tts", "gemini-3.8-flash-tts", "gemini-3.1-flash-tts-preview"]
+VOICE = "Kore"
 SLOW_START = 6.0  # seconds without any text before moving on
 TRY_NEXT = {404, 429, 500, 502, 503, 504}
 
@@ -37,6 +41,7 @@ class HttpStatus(Exception):
 @dataclass
 class Piece:
     text: str = ""
+    audio: bytes = b""  # 16-bit mono PCM, 24 kHz
     stop: str | None = None
     info: dict = field(default_factory=dict)
 
@@ -60,9 +65,26 @@ class Gemini:
     async def stream(self, system: str, contents: list[dict]) -> AsyncIterator[Piece]:
         body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
                 "generationConfig": {"maxOutputTokens": 8192, "thinkingConfig": {"thinkingLevel": self.thinking}}}
+        async for piece in self._run(self.models, body):
+            yield piece
+
+    async def transcribe(self, wav: bytes) -> str:
+        audio = {"inlineData": {"mimeType": "audio/wav", "data": base64.b64encode(wav).decode()}}
+        body = {"contents": [{"role": "user", "parts": [audio]}]}
+        return "".join([p.text async for p in self._run(HEAR_MODELS, body)]).strip()
+
+    async def speak(self, text: str) -> AsyncIterator[bytes]:
+        voice = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": VOICE}}}
+        body = {"contents": [{"role": "user", "parts": [{"text": text}]}],
+                "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": voice}}
+        async for piece in self._run(SPEAK_MODELS, body):
+            if piece.audio:
+                yield piece.audio
+
+    async def _run(self, models: list[str], body: dict) -> AsyncIterator[Piece]:
         status = 0
-        for model in self.models:
-            limit = self.slow_start if model != self.models[-1] else None
+        for model in models:
+            limit = self.slow_start if model != models[-1] else None
             pieces = self._one(model, body)
             try:
                 # Only the wait for the first text is limited; an answer that has begun is never cut off.
@@ -102,7 +124,7 @@ class Gemini:
             async for line in res.aiter_lines():
                 if line.startswith("data:"):
                     piece = self._parse(json.loads(line[5:]), model)
-                    if piece.text or piece.stop:
+                    if piece.text or piece.audio or piece.stop:
                         yield piece
 
     @staticmethod
@@ -112,6 +134,7 @@ class Gemini:
         usage = data.get("usageMetadata") or {}
         return Piece(
             text="".join(p.get("text", "") for p in parts if not p.get("thought")),
+            audio=b"".join(base64.b64decode(p["inlineData"]["data"]) for p in parts if "inlineData" in p),
             stop=candidate.get("finishReason") or ("BLOCKED" if data.get("promptFeedback", {}).get("blockReason") else None),
             info={"model": model, "input_tokens": usage.get("promptTokenCount", 0),
                   "cache_read": usage.get("cachedContentTokenCount", 0),
