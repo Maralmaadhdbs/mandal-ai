@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="mn">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Мандал даатгалын AI зөвлөх</title>
+<style>
+:root{--ink:#17233a;--soft:#5d6a80;--line:#dde3ec;--bg:#f4f6f9;--card:#fff;--brand:#123c7c;--me:#e3ebf8}
+@media (prefers-color-scheme:dark){:root{--ink:#e8edf6;--soft:#9aa8bf;--line:#2b3850;--bg:#0f1727;--card:#182238;--brand:#8fb4f0;--me:#233556}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:16px/1.6 system-ui,"Segoe UI",Roboto,sans-serif}
+header{border-bottom:1px solid var(--line);background:var(--card);padding:12px 20px;display:flex;gap:12px;align-items:center;justify-content:space-between}
+header b{color:var(--brand)}header small{display:block;color:var(--soft);line-height:1.3}
+button{font:inherit;cursor:pointer;color:inherit}
+#new{border:1px solid var(--line);background:none;border-radius:8px;padding:6px 12px;font-size:14px;white-space:nowrap}
+main{flex:1;overflow-y:auto}
+#log{max-width:760px;margin:0 auto;padding:24px 16px;display:flex;flex-direction:column;gap:18px}
+.me{align-self:flex-end;background:var(--me);border-radius:14px 14px 4px 14px;padding:10px 14px;max-width:85%;white-space:pre-wrap;overflow-wrap:anywhere}
+.bot{overflow-wrap:anywhere}.bot p,.bot ul,.bot ol{margin:0 0 10px}.bot ul,.bot ol{padding-left:22px}
+.table{overflow-x:auto;margin-bottom:10px}table{border-collapse:collapse;font-size:15px}td,th{overflow-wrap:normal;border:1px solid var(--line);padding:6px 10px;text-align:left}
+.src{font-size:13px;color:var(--soft);display:flex;flex-wrap:wrap;gap:4px 14px}.src a{color:var(--brand)}
+.wait{color:var(--soft)}.err{color:#b3261e}
+#ideas{display:flex;flex-wrap:wrap;gap:8px}#ideas button{border:1px solid var(--line);background:var(--card);border-radius:10px;padding:8px 12px;text-align:left}
+#ideas button:hover,#new:hover{border-color:var(--brand)}
+footer{background:var(--card);border-top:1px solid var(--line);padding:12px 16px}
+form{max-width:760px;margin:0 auto;display:flex;gap:8px}
+textarea{flex:1;resize:none;font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:10px 12px;max-height:140px}
+form button{border:0;border-radius:10px;background:#123c7c;color:#fff;padding:0 18px}form button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:2px solid var(--brand);outline-offset:2px}
+.note{max-width:760px;margin:8px auto 0;font-size:12px;color:var(--soft)}
+</style>
+</head>
+<body>
+<header><div><b>Мандал даатгалын AI зөвлөх</b><small>mandal.mn-ийн нийтэд ил мэдээлэлд тулгуурлана</small></div><button id="new" type="button">Шинэ яриа</button></header>
+<main><div id="log" aria-live="polite"></div></main>
+<footer><form id="f"><textarea id="q" rows="1" maxlength="2000" placeholder="Асуултаа бичээрэй" aria-label="Асуулт"></textarea><button id="send">Илгээх</button></form>
+<div class="note">Туршилтын хувилбар, Мандал даатгалын албан ёсны суваг биш. Эцсийн нөхцөлийг гэрээ тодорхойлно. Лавлах: 7575-2000</div></footer>
+<script>
+const $=id=>document.getElementById(id),log=$("log"),q=$("q");
+const IDEAS=["Гадаад аяллын даатгал юу юуг хамгаалдаг вэ?","Осол болчихлоо, одоо яах вэ?","Хүүхдийн даатгалын багцууд юугаараа ялгаатай вэ?","Машины даатгалд ямар үед нөхөн төлбөр олгохгүй вэ?"];
+let session=null,busy=false,run=0;
+const esc=s=>s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const inline=s=>esc(s).replace(/\*\*(.+?)\*\*/g,"<b>$1</b>").replace(/(^|\s)\*([^*\s][^*]*)\*(?=\s|$)/g,"$1<i>$2</i>");
+function render(md){ // small Markdown subset; everything is escaped first
+  let out="",list="",table=[];
+  const closeList=()=>{if(list){out+=`</${list}>`;list=""}};
+  const closeTable=()=>{if(table.length){const rows=table.filter(r=>!/^[\s|:-]+$/.test(r)).map(r=>r.trim().replace(/^\||\|$/g,"").split("|"));
+    out+='<div class="table"><table>'+rows.map((r,i)=>"<tr>"+r.map(c=>i?`<td>${inline(c.trim())}</td>`:`<th>${inline(c.trim())}</th>`).join("")+"</tr>").join("")+"</table></div>";table=[]}};
+  for(const line of md.split("\n")){
+    if((line.match(/\|/g)||[]).length>1||(table.length&&line.includes("|"))){closeList();table.push(line);continue}
+    closeTable();
+    const m=line.match(/^\s*(?:([-*•])|(\d+)[.)])\s+(.*)/);
+    if(m){const t=m[1]?"ul":"ol";if(list!==t){closeList();out+=t=="ol"?`<ol start="${+m[2]}">`:"<ul>";list=t}out+=`<li>${inline(m[3])}</li>`}
+    else if(line.trim()){closeList();out+=`<p>${inline(line.replace(/^#+\s*/,""))}</p>`}
+  }
+  closeList();closeTable();return out}
+const add=(cls,html="")=>{const d=document.createElement("div");d.className=cls;d.innerHTML=html;log.append(d);return d};
+const down=()=>{const m=document.querySelector("main");m.scrollTop=m.scrollHeight};
+function start(){run++;session=null;busy=false;$("send").disabled=false;log.innerHTML="";
+  add("bot","<p>Сайн байна уу! Би Мандал даатгалын AI зөвлөх. Даатгалын бүтээгдэхүүн, хамгаалалт, нөхөн төлбөрийн талаар асуугаарай.</p>");
+  const box=add("");box.id="ideas";IDEAS.forEach(t=>{const b=document.createElement("button");b.type="button";b.textContent=t;b.onclick=()=>ask(t);box.append(b)});q.focus()}
+async function ask(text){
+  text=text.trim();if(!text||busy)return;busy=true;$("send").disabled=true;const mine=run;
+  $("ideas")?.remove();add("me",esc(text));const bot=add("bot",'<p class="wait">Мэдээлэл шалгаж байна…</p>');down();
+  let answer="";const fail=t=>{bot.insertAdjacentHTML("beforeend",`<p class="err">${esc(t)}</p>`)};
+  try{
+    const r=await fetch("/api/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({message:text,session_id:session})});
+    if(!r.ok)throw 0;
+    const reader=r.body.getReader(),dec=new TextDecoder();let buf="";
+    for(;;){const{done,value}=await reader.read();if(done||mine!==run)break;buf+=dec.decode(value,{stream:true});
+      let i;while((i=buf.indexOf("\n\n"))>=0){const e=JSON.parse(buf.slice(6,i));buf=buf.slice(i+2);
+        if(e.type=="session")session=e.session_id;
+        else if(e.type=="text"){answer+=e.text;bot.innerHTML=render(answer);down()}
+        else if(e.type=="error"){bot.querySelector(".wait")?.remove();fail(e.text)}
+        else if(e.type=="done"&&e.sources.length){const s=document.createElement("div");s.className="src";s.append("Эх сурвалж:");
+          e.sources.forEach(x=>{const a=document.createElement("a");a.href=x.url;a.target="_blank";a.rel="noopener";a.textContent=x.title;s.append(a)});bot.append(s);down()}}}
+  }catch{if(mine===run){bot.querySelector(".wait")?.remove();fail("Серверт холбогдож чадсангүй. Дахин оролдоно уу.")}}
+  if(mine===run){busy=false;$("send").disabled=false;q.focus()}}
+$("f").onsubmit=e=>{e.preventDefault();if(busy)return;const t=q.value;q.value="";q.style.height="";ask(t)};
+q.onkeydown=e=>{if(e.key=="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();$("f").requestSubmit()}};
+q.oninput=()=>{q.style.height="auto";q.style.height=q.scrollHeight+"px"};
+$("new").onclick=start;start();
+</script>
+</body>
+</html>
