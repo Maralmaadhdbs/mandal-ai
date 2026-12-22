@@ -1,5 +1,5 @@
 // Hands-free conversation: listen -> transcribe -> answer -> speak -> listen again.
-// Uses ask(text, voice) and activeSession() from app.js.
+// Uses ask(text, voice) and lastSpeech() from app.js.
 const Voice = (() => {
   const SILENCE = 1500, MIN_SPEECH = 250, WAIT = 15000, MAX = 30000; // milliseconds
   const MIC_ERRORS = {
@@ -94,7 +94,7 @@ const Voice = (() => {
     stopPlaying = () => { skipped = true; stop.abort(); sources.forEach(s => s.stop()); };
     try {
       const res = await check(await fetch("/api/speak", { method: "POST", signal: stop.signal,
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ session_id: activeSession() }) }));
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify(lastSpeech()) }));
       const reader = res.body.getReader();
       let at = 0, rest = new Uint8Array(0);
       for (;;) {

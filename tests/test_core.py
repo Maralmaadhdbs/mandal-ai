@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from app.chat import ChatService
 from app.gemini import Gemini
-from app.guard import NOTICE, SentenceGate, digits, evidence_numbers, unsupported
+from app.guard import NOTICE, SentenceGate, customer_numbers, digits, evidence_numbers, unsupported
 from app.retrieval import Index, detect_products, fold
 from evals.run_retrieval import evaluate
 
@@ -25,13 +25,23 @@ def test_latin_typing_matches_cyrillic(cyrillic, latin):
 
 def test_search_quality_does_not_regress():
     result = evaluate(INDEX)
-    assert result["hit@7"] >= 0.9, result["misses"]
+    assert result["hit@9"] >= 0.9, result["misses"]
 
 
 def test_product_detection():
     assert detect_products("mashinii daatgal") == {1}
     assert 2 in detect_products("Япон явах гэж байна")
     assert detect_products("нөхөн төлбөр") == set()
+    for p in INDEX.products + INDEX.business:
+        assert p["id"] in detect_products(p["name"]), p["name"]
+
+
+def test_tables_keep_place_package_and_missing_cover():
+    text = "\n".join(c.text for c in INDEX.chunks)
+    assert "Улаанбаатар хот: Биет зүйл мөргөх, шүргэх | 100%" in text
+    assert "АЗИ: ✗ хамаарахгүй | ОЛОН УЛС: ✓ хамаарна" in text
+    assert any("10,000" in x for x in INDEX.products[1]["limits"])
+    assert "healthclaim@mandal.mn" in text and "ОСНААК" in text
 
 
 # --- number guard ------------------------------------------------------------
@@ -76,9 +86,9 @@ def test_spelled_out_figures_become_digits(words, figure):
 
 
 def test_spoken_figure_in_words_is_checked_not_refused():
-    gate = SentenceGate({80, 20}, spelled=False)
+    gate = SentenceGate(evidence_numbers("80%, 20%"), spelled=False)
     assert gate.feed("Найман арван хувь олгоно [1]. ") + gate.flush() == "80 хувь олгоно. "
-    gate = SentenceGate({80, 20}, spelled=False)
+    gate = SentenceGate(evidence_numbers("80%, 20%"), spelled=False)
     assert NOTICE in gate.feed("Ерэн хувь олгоно [1]. ") + gate.flush() and gate.blocked == [90]
 
 
@@ -89,6 +99,26 @@ def test_spoken_answers_may_not_spell_out_figures():
     out = strict.feed(text) + strict.flush()
     assert "зуу" not in out and "5 сая" in out and "2 багц" in out and strict.blocked == ["зуу"]
     assert "нэг зуу" in normal.feed(text) + normal.flush()
+
+
+@pytest.mark.parametrize("sentence", [
+    "5 ажлын өдөр", "5-10 хоног", "5 days", "5 working days", "5 percent", "7 million tugriks", "USD 7", "7 USD",
+    "102% олгоно", "15% олгоно", "Ерэн таван хувийг олгоно",
+])
+def test_unsupported_figures_do_not_slip_through(sentence):
+    gate = SentenceGate(evidence_numbers("80%, 15 сая төгрөг, 10 хоног, цагдаа 102"))
+    assert gate.feed(sentence) + gate.flush() == NOTICE + " "
+
+
+def test_every_source_passage_passes_its_own_check():
+    for c in INDEX.chunks:
+        assert unsupported(digits(c.text), evidence_numbers(c.text)) == [], c.title
+
+
+def test_percentage_from_the_customer_may_be_denied_but_not_confirmed():
+    allowed = evidence_numbers("80%") | customer_numbers("95% олгодог гэсэн үнэн үү?")
+    assert unsupported("Тийм ээ, 95% олгоно.", allowed) == [95]
+    assert unsupported("Үгүй, 95% биш, 80% олгодог.", allowed) == []
 
 
 # --- chat flow against a fake Gemini server ------------------------------------
@@ -202,7 +232,69 @@ def test_answer_cut_off_midway_drops_the_half_sentence():
 def test_connection_lost_before_the_first_sentence_is_retried():
     fake = FakeGemini(["Харин та"], stop=None)
     events = ask(service_with(fake), "Сайн уу")
-    assert len(fake.calls) == 2 and "дутуу" in text_of(events)
+    assert len(fake.calls) == 3 and "дутуу" in text_of(events)
+
+
+@pytest.mark.parametrize("damage", ["refused", "broken line"])
+def test_lost_connection_moves_to_the_next_model(damage):
+    fake = FakeGemini(["За."])
+
+    def handler(request):
+        if "/one:" not in request.url.path:
+            return fake(request)
+        if damage == "refused":
+            raise httpx.RemoteProtocolError("x")
+        return httpx.Response(200, text="data: {half\n\n")
+    events = ask(service_with(handler), "Сайн уу")
+    assert text_of(events) == "За." and events[-1]["meta"]["model"] == "two"
+
+
+def test_connection_lost_midway_keeps_the_finished_sentence():
+    async def body():
+        part = {"candidates": [{"content": {"parts": [{"text": "Хувааж төлнө. Харин"}]}}]}
+        yield f"data: {json.dumps(part)}\n\n".encode()
+        raise httpx.ReadError("x")
+    events = ask(service_with(lambda request: httpx.Response(200, content=body())), "Сайн уу")
+    assert "төлнө." in text_of(events) and "Харин" not in text_of(events) and "дутуу" in text_of(events)
+    assert events[-1]["type"] == "done"
+
+
+@pytest.mark.parametrize("prefix", ["data: ", ""])
+def test_model_that_gives_up_midway_is_replaced_and_the_answer_starts_over(prefix):
+    fake = FakeGemini(["Бүтэн хариулт."])
+
+    def handler(request):
+        if "/one:" not in request.url.path:
+            return fake(request)
+        part = {"candidates": [{"content": {"parts": [{"text": "Эхний хэсэг. Харин"}]}}]}
+        error = {"error": {"code": 503, "message": "overloaded"}}
+        return httpx.Response(200, text=f"data: {json.dumps(part)}\n\n{prefix}{json.dumps(error)}\n\n")
+    service = service_with(handler)
+    events = ask(service, "Сайн уу")
+    kinds = [e["type"] for e in events]
+    assert "".join(e.get("text", "") for e in events[kinds.index("reset"):]) == "Бүтэн хариулт."
+    assert service.sessions[events[0]["session_id"]].turns[0].answer == "Бүтэн хариулт."
+
+
+def test_no_connection_at_all_is_reported_as_such():
+    def handler(request):
+        raise httpx.ConnectError("x")
+    events = ask(service_with(handler), "Сайн уу")
+    assert events[-1]["type"] == "error" and "Интернэт" in events[-1]["text"]
+
+
+def test_session_keeps_only_recent_turns_and_a_failed_answer_is_not_read_aloud():
+    service = service_with(FakeGemini(["За."]))
+    sid = ask(service, "нэг")[0]["session_id"]
+    for i in range(12):
+        ask(service, f"асуулт {i}", sid)
+    assert len(service.sessions[sid].turns) == 8
+
+    failing = service_with(FakeGemini(status={"one": 503, "two": 503}))
+
+    async def run():
+        return [e async for e in failing.ask(None, "Сайн уу", history=[("x", "Өөр текст")])]
+    assert not any("speech" in e for e in asyncio.run(run()))
 
 
 def test_empty_answer_moves_to_the_next_model():
@@ -238,8 +330,8 @@ def test_voice_question_asks_for_a_spoken_answer_and_is_cached_apart():
     events = asyncio.run(run(True))
     assert len(fake.calls) == 2 and "read aloud" in json.dumps(fake.calls[1][1])
     assert "read aloud" not in json.dumps(fake.calls[0][1])
-    assert service.last_answer(events[0]["session_id"]) == "За  сайн ."
-    assert service.last_answer("unknown") == ""
+    speech = events[-1]["speech"]
+    assert speech["text"] == "За  сайн ." and speech["signature"] == service.sign("За  сайн .") != service.sign("Өөр")
 
 
 # --- http --------------------------------------------------------------------
@@ -253,6 +345,24 @@ def test_http_works_without_credentials(monkeypatch):
         assert "Мөндөр" in body and '"done"' in body
         assert http.post("/api/chat", json={"message": "   "}).status_code == 422
         assert http.post("/api/chat", json={"message": "a" * 2001}).status_code == 422
+        assert "aaaa" not in http.post("/api/chat", json={"message": "a" * 2001}).text
+        assert http.post("/api/chat", content=b" " * 1_000_001).status_code == 413
+        half_emoji = http.post("/api/chat", content=b'{"message": "\\ud83d hi"}', headers={"Content-Type": "application/json"})
+        assert half_emoji.status_code == 422
+        accident = http.post("/api/chat", json={"message": "Осол болчихлоо, одоо яах вэ?"}).text
+        sources = json.loads(accident.strip().split("\n\n")[-1][5:])["sources"]
+        assert len({s["url"] for s in sources}) == len(sources) and not any("news" in s["url"] for s in sources)
+
+
+def test_one_visitor_cannot_use_up_the_quota(monkeypatch):
+    from app import main
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setattr(main, "PER_MINUTE", 3)
+    main.recent.clear()
+    with TestClient(main.app) as http:
+        codes = [http.post("/api/chat", json={"message": "Сайн уу"}).status_code for _ in range(4)]
+        assert codes == [200, 200, 200, 429] and http.get("/api/health").status_code == 200
+    main.recent.clear()
 
 
 def test_http_voice(monkeypatch):
@@ -284,7 +394,7 @@ def test_http_voice(monkeypatch):
         assert http.post("/api/transcribe", content=b"RIFFxx").json() == {"text": "Сайн уу"}
         assert http.post("/api/transcribe", content=b"<html>").status_code == 415
         assert http.post("/api/transcribe", content=b"RIFF" + b"0" * 2_000_001).status_code == 413
-        assert http.post("/api/speak", json={"session_id": "none"}).status_code == 404
+        assert http.post("/api/speak", json={"text": "Өөр", "signature": "x"}).status_code == 403
         reply = http.post("/api/chat", json={"message": "Сайн уу", "voice": True}).text
-        sid = json.loads(reply.split("\n")[0][5:])["session_id"]
-        assert http.post("/api/speak", json={"session_id": sid}).content == b"\x00\x01\x02"
+        speech = json.loads(reply.strip().split("\n\n")[-1][5:])["speech"]
+        assert http.post("/api/speak", json=speech).content == b"\x00\x01\x02"

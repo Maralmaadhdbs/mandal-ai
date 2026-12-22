@@ -1,6 +1,7 @@
 """Conversation flow: search -> model with numbered sources -> guard -> streamed events."""
 from __future__ import annotations
 
+import hmac
 import logging
 import re
 import time
@@ -9,13 +10,13 @@ from collections import Counter, OrderedDict
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
 
-from .gemini import Gemini, ModelError
-from .guard import SentenceGate, evidence_numbers
+from .gemini import Dropped, Gemini, ModelError
+from .guard import SentenceGate, customer_numbers, evidence_numbers
 from .retrieval import Chunk, Index, detect_products
 
 log = logging.getLogger("mandal")
 
-K = 7
+K = 9
 MAX_TURNS = 8
 MAX_SPOKEN = 1500
 MAX_SESSIONS = 2000
@@ -32,6 +33,8 @@ How you talk
 - When the answer depends on something you do not know (which product, city or countryside, which package), give what holds in general and ask one short question.
 - Small talk (greetings, thanks, how someone feels, a joke) gets a short, friendly human reply in one or two sentences. Do not bring up products, exclusions or contract terms unless the customer does.
 - When someone is unsure what they need, ask about their life (car, children, travel) one question at a time and suggest what fits.
+- The car, luggage and policy are the customer's: «таны машин», never «манай» or «маань».
+- Never tell the customer which numbers they do not need to call.
 - Do not greet again after the first turn, and do not repeat the question back. If asked, say that you are an AI advisor, not a person.
 
 What you may state
@@ -41,7 +44,13 @@ What you may state
 - Keep products apart. A condition of one product does not apply to another. Contract terms outrank marketing text; if two documents disagree, say so.
 - Copy names, addresses, phone numbers and e-mail addresses letter for letter.
 - Do not make cover sound wider than the documents do: avoid words like "fully" (бүрэн), and when cover has a limit, a package or a condition, mention it.
-- Do not calculate premiums or payouts, and do not estimate. Quote figures as the documents give them.
+- Do not calculate premiums or payouts, add figures up, or estimate. Quote figures as the documents give them; when several apply (for example one amount after 6 hours and another after 12), list them one by one. Never write the total: say «6 цагаас дээш бол X, 12 цагаас дээш бол дээр нь нэмээд Y», not «нийт Z». A maximum that the documents themselves give should be mentioned.
+- A percentage or amount belongs to one exact row and column of a table. Before writing it, check the row (what happened), the place (Улаанбаатар, parking, countryside) and the package. Do not merge rows whose figures differ.
+- When a benefit has both a total and a per-case limit, give both, with the customer's own share, also in an overview.
+- When the customer mentions something the exclusions touch (a sport, an illness, alcohol, a trip), say what the exclusion says about it.
+- That the documents do not mention something does not mean it does not exist or is not covered. Do not say "байхгүй" or "олгохгүй" unless a document says so; say that the public information does not mention it. If the terms are unclear for this case, say what they do state and that the company decides.
+- Exclusions about a driver (fled, drunk, no licence) are about the insured customer. When someone else hit the customer and fled, they do not apply; use the row for damage by a third party.
+- For who holds a post or for the state of the company today, use the page about the company, not news.
 - Do not promise that a claim will be paid. Explain what the terms say, and that the company decides after reviewing the claim.
 - News items carry a date in the title; mention the date when you rely on one.
 - Only discuss Mandal and its insurance. For anything else, say briefly that it is outside what you can help with. Do not compare with or comment on other insurers.
@@ -106,6 +115,7 @@ class ChatService:
         texts, sources = [], []
         for p in self.index.products:
             texts.append("\n".join([p["name"], p["subtitle"], "Онцлог:", *p["features"], "Хамгаалалт:", *p["coverage"],
+                                    "Эдгээр дүнг дурдах бүрд нэг удаагийн хязгаар ба хариуцах хэсгийг хамт хэлнэ:" * bool(p["limits"]), *p["limits"],
                                     "Хамаарах эрсдэл:", *p["risks"], f"Вэб хуудас: {p['url']}"]))
             sources.append({"title": p["name"], "url": p["url"]})
         contact = next(c for c in self.index.chunks if "Холбоо барих" in c.title)
@@ -113,6 +123,8 @@ class ChatService:
         for c in (contact, accident):
             texts.append(c.text)
             sources.append({"title": c.title, "url": c.url})
+        texts.append("Байгууллагад зориулсан даатгал:\n" + "\n".join(f"{b['name']}: {b['subtitle']}" for b in self.index.business))
+        sources.append({"title": "Байгууллагын даатгал", "url": self.index.business[0]["url"].rsplit("/company", 1)[0] + "/products"})
         return texts, sources
 
     # --- request ---------------------------------------------------------------
@@ -172,6 +184,9 @@ class ChatService:
                         first = first or time.perf_counter()
                         answer += event["text"]
                         yield event
+                    elif event["type"] == "reset":
+                        answer = ""
+                        yield event
                     else:
                         sources = event["sources"]
             except ModelError as e:
@@ -184,11 +199,12 @@ class ChatService:
                     self.cache.popitem(last=False)
 
         session.turns.append(Turn(question, answer))
+        del session.turns[:-MAX_TURNS]
         session.products = products
         meta["first_text_ms"] = round(((first or time.perf_counter()) - started) * 1000)
         meta["total_ms"] = round((time.perf_counter() - started) * 1000)
         log.info("answered %s", {k: v for k, v in meta.items()})  # no customer text in logs
-        yield {"type": "done", "sources": sources, "meta": meta}
+        yield {"type": "done", "sources": sources, "meta": meta, **({"speech": self.speech(answer)} if voice else {})}
 
     def vocabulary(self) -> list[str]:
         """Words the speech recogniser should expect: spoken forms, then the most frequent words of the documents."""
@@ -196,30 +212,43 @@ class ChatService:
                         for w in re.findall(r"[А-Яа-яӨөҮүЁё]{5,}", c.text))
         return SPOKEN_WORDS + [w for w, _ in words.most_common(250)]
 
-    def last_answer(self, session_id: str) -> str:
-        """The text to read aloud: plain, and only what the customer was actually answered."""
-        session = self.sessions.get(session_id)
-        if not session or not session.turns:
-            return ""
-        return re.sub(r"[*#|_`]+", " ", session.turns[-1].answer).strip()[:MAX_SPOKEN]
+    def speech(self, answer: str) -> dict:
+        """The answer as plain text to read aloud, signed so that /api/speak reads nothing but real answers.
+
+        A signature works on every server process, also when another one gave the answer."""
+        text = re.sub(r"[*#|_`]+", " ", answer).strip()[:MAX_SPOKEN]
+        return {"text": text, "signature": self.sign(text)}
+
+    def sign(self, text: str) -> str:
+        return hmac.new(b"speech" + self.model.key.encode(), text.encode(), "sha256").hexdigest() if self.model else ""
 
     async def _generate(self, session: Session, question: str, chunks: list[Chunk], meta: dict,
                         voice: bool = False) -> AsyncIterator[dict]:
         contents = self.build_contents(session, question, chunks, voice)
         documents = self.catalog_sources + [{"title": f"{c.title} › {c.section}", "url": c.url} for c in chunks]
         evidence = self.catalog + [f"{c.title} {c.section} {c.text}" for c in chunks]
-        evidence += [question] + [x for t in session.turns for x in ((t.question,) if t.restored else (t.question, t.answer))]
-        allowed = evidence_numbers(*evidence)
-        for _ in range(2):  # ask again if the connection ends before the customer has seen anything
+        customer = customer_numbers(question, *(t.question for t in session.turns))
+        # An earlier answer may have repeated the customer's percentage to deny it, which does not make it a fact.
+        earlier = {v for v in evidence_numbers(*(t.answer for t in session.turns if not t.restored))
+                   if not (isinstance(v, tuple) and ("?", v[1]) in customer)}
+        allowed = evidence_numbers(*evidence) | earlier | customer
+        wrote, avoid = False, None
+        for _ in range(3):  # when the connection ends early, another model answers from the start
+            if wrote:
+                yield {"type": "reset"}
             gate = SentenceGate(allowed, spelled=not voice)
             wrote, stop, info = False, None, {}
-            async for event in self.model.stream(self.system, contents):
-                if text := gate.feed(event.text):
-                    wrote = True
-                    yield {"type": "text", "text": text}
-                stop, info = event.stop or stop, event.info or info
-            if wrote or stop:
+            try:
+                async for event in self.model.stream(self.system, contents, avoid):
+                    if text := gate.feed(event.text):
+                        wrote = True
+                        yield {"type": "text", "text": text}
+                    stop, info = event.stop or stop, event.info or info
+            except Dropped as e:
+                stop, info = None, {"model": e.model}
+            if stop:
                 break
+            avoid = info.get("model")
         if stop is None:  # the connection ended early: the unfinished sentence is dropped, not shown
             yield {"type": "text", "text": ("\n\n" if wrote else "") + CUT_OFF}
         elif rest := gate.flush():
@@ -239,5 +268,6 @@ class ChatService:
     def _extract(chunks: list[Chunk]) -> tuple[str, list[dict]]:
         if not chunks:
             return NO_KEY_NOTE + "Тохирох мэдээлэл олдсонгүй. 7575-2000 дугаараас лавлана уу.", []
+        chunks = [c for c in chunks if c.kind != "news"] or chunks
         body = "\n\n".join(f"**{c.title} › {c.section}**\n{c.text}" for c in chunks[:2])
-        return NO_KEY_NOTE + body, [{"title": c.title, "url": c.url} for c in chunks[:2]]
+        return NO_KEY_NOTE + body, list({c.url: {"title": c.title, "url": c.url} for c in chunks[:2]}.values())

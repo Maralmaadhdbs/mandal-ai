@@ -18,12 +18,13 @@ import httpx
 log = logging.getLogger("mandal")
 
 API = "https://generativelanguage.googleapis.com/v1beta"
-DEFAULT_MODELS = "gemini-3.5-flash-lite,gemini-3.1-flash-lite,gemini-helium"
+DEFAULT_MODELS = "gemini-3.1-flash-lite,gemini-3.5-flash-lite,gemini-helium"
 HEAR_MODELS = ["gemini-transcribe-1", "gemini-3.5-transcribe"]
 SPEAK_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"]  # most natural first
 VOICE = "Sulafat"
 STYLE = "warm, relaxed phone conversation, like a kind Mongolian colleague talking to a friend, natural pace, not reading"
-SLOW_START = 6.0  # seconds without any text before moving on
+SLOW_START = 4.0  # seconds without any text before moving on
+LOST = "AI үйлчилгээтэй холбогдож чадсангүй. Интернэтээ шалгаад дахин оролдоно уу."
 TRY_NEXT = {404, 429, 500, 502, 503, 504}
 
 
@@ -33,6 +34,14 @@ class ModelError(Exception):
     def __init__(self, message: str, detail: str):
         super().__init__(detail)
         self.message = message
+
+
+class Dropped(ModelError):
+    """The connection ended after part of the answer had arrived."""
+
+    def __init__(self, detail: str, model: str):
+        super().__init__(LOST, detail)
+        self.model = model
 
 
 class HttpStatus(Exception):
@@ -50,7 +59,7 @@ class Piece:
 class Gemini:
     def __init__(self, key: str, models: list[str], thinking: str = "minimal",
                  transport: httpx.AsyncBaseTransport | None = None, slow_start: float = SLOW_START):
-        self.models, self.thinking, self.slow_start = models, thinking, slow_start
+        self.key, self.models, self.thinking, self.slow_start = key, models, thinking, slow_start
         self.http = httpx.AsyncClient(headers={"x-goog-api-key": key}, transport=transport,
                                       timeout=httpx.Timeout(60, connect=10))
 
@@ -63,10 +72,10 @@ class Gemini:
     async def close(self) -> None:
         await self.http.aclose()
 
-    async def stream(self, system: str, contents: list[dict]) -> AsyncIterator[Piece]:
+    async def stream(self, system: str, contents: list[dict], avoid: str | None = None) -> AsyncIterator[Piece]:
         body = {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
                 "generationConfig": {"maxOutputTokens": 8192, "thinkingConfig": {"thinkingLevel": self.thinking}}}
-        async for piece in self._run(self.models, body):
+        async for piece in self._run(sorted(self.models, key=lambda m: m == avoid), body):
             yield piece
 
     async def transcribe(self, wav: bytes, vocabulary: list[str] = ()) -> str:
@@ -86,38 +95,48 @@ class Gemini:
                 yield piece.audio
 
     async def _run(self, models: list[str], body: dict) -> AsyncIterator[Piece]:
-        status, first_was_slow = 0, False
+        status, retry_first, lost = 0, False, ""
         for n, model in enumerate([*models, models[0]]):
             again = n == len(models)
-            if again and not (first_was_slow and n > 1):
-                break  # a second try only helps when the first model was working, just slowly
+            if again and not (retry_first and n > 1):
+                break  # a second try only helps when the first model was slow or the connection dropped
             limit = self.slow_start if n < len(models) - 1 else None
-            pieces = self._one(model, body)
+            pieces, began, lost = self._one(model, body), False, ""
             try:
                 # Only the wait for the first text is limited; an answer that has begun is never cut off.
                 first = await asyncio.wait_for(anext(pieces), limit)
+                began = True
                 yield first
                 async for piece in pieces:
                     yield piece
                 return
             except asyncio.TimeoutError:
                 log.warning("%s was slow to start", model)
-                status, first_was_slow = 504, first_was_slow or n == 0
+                status, retry_first = 504, retry_first or n == 0
                 continue
             except StopAsyncIteration:
                 log.warning("%s sent an empty answer", model)
                 status = 502
                 continue
-            except httpx.HTTPError as e:
-                raise ModelError("AI үйлчилгээтэй холбогдож чадсангүй. Интернэтээ шалгаад дахин оролдоно уу.",
-                                 type(e).__name__) from e
+            except (httpx.HTTPError, ValueError) as e:  # ValueError: a damaged line in the stream
+                lost = type(e).__name__
+                log.warning("%s: connection lost (%s)", model, lost)
+                if began:
+                    raise Dropped(lost, model) from e
+                status, retry_first = 503, retry_first or n == 0
+                continue
             except HttpStatus as e:
                 status, detail = e.args
+                if began:  # an overloaded model can also give up in the middle of an answer
+                    log.warning("%s stopped midway with %s", model, status)
+                    raise Dropped(str(status), model) from e
             log.warning("%s returned %s", model, status)
             if status in (401, 403) or "API_KEY" in detail or "API key" in detail:
                 raise ModelError("AI түлхүүр буруу эсвэл хүчингүй байна. .env файлаа шалгана уу.", f"{status} {detail}")
             if status not in TRY_NEXT:
                 raise ModelError("Түр саатал гарлаа. Дахин оролдох эсвэл 7575-2000 руу залгана уу.", f"{status} {detail}")
+        if lost:
+            raise ModelError(LOST, f"{lost} on every model")
         if status == 429:
             raise ModelError("Үнэгүй эрхийн асуултын хязгаарт хүрлээ. Нэг минутын дараа дахин асууна уу. "
                              "Хэвээр байвал өдрийн эрх дууссан байна.", "429 on every model")
@@ -130,12 +149,19 @@ class Gemini:
                                     json={"model": model, **body} if speech else body) as res:
             if res.status_code != 200:
                 raise HttpStatus(res.status_code, (await res.aread()).decode("utf-8", "replace")[:300])
+            stray = ""  # an error can arrive with status 200, inside the stream or as plain JSON after it
             async for line in res.aiter_lines():
                 if line.startswith("data:") and line[5:].strip() != "[DONE]":
                     data = json.loads(line[5:])
+                    if data.get("error"):
+                        raise HttpStatus(data["error"].get("code") or 503, str(data["error"])[:300])
                     piece = self._sound(data) if speech else self._parse(data, model)
                     if piece.text or piece.audio or piece.stop:
                         yield piece
+                elif line.strip() and len(stray) < 2000:
+                    stray += line
+            if '"error"' in stray:
+                raise HttpStatus(503, stray[:300])
 
     @staticmethod
     def _sound(data: dict) -> Piece:

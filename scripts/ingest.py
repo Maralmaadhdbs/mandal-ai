@@ -12,6 +12,7 @@ import html
 import json
 import re
 import urllib.request
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from html.parser import HTMLParser
@@ -20,6 +21,7 @@ from pathlib import Path
 BASE = "https://www.mandal.mn"
 OUT = Path(__file__).resolve().parent.parent / "data" / "kb.json"
 PRODUCT_IDS = range(1, 6)
+BUSINESS_IDS = range(1, 9)  # /company-products/N, stored as product 100 + N
 MAX_CHARS = 1100
 BLOCK_TAGS = {"p", "div", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "section", "button", "summary"}
 
@@ -100,8 +102,9 @@ class TextExtractor(HTMLParser):
         elif tag == "tr":
             self.flush()
             self.row = []
-        elif tag == "img" and self.row is not None and "check" in (dict(attrs).get("src") or ""):
-            self.buf += " ✓ хамаарна "
+        elif tag == "img" and self.row is not None:
+            icon = dict(attrs).get("src") or ""
+            self.buf += " ✓ хамаарна " if "check" in icon else " ✗ хамаарахгүй " if "close" in icon else ""
         elif tag in BLOCK_TAGS:
             if self.row is None:
                 self.flush()
@@ -143,6 +146,47 @@ def faq_lines(markup: str) -> list[str]:
     text = re.sub(r"(?<=[.?!])\s+(?=\d{1,2}\.\s?[А-ЯӨҮЁ])", "\n", text)
     text = re.sub(r"(^\d{1,2}\.\s[^?\n]{5,120}\?)[ \t]+", r"\1\n", text, flags=re.M)
     return [x.strip() for x in text.split("\n") if x.strip()]
+
+
+def self_contained(table: list[str]) -> list[str]:
+    """Repeats in each row what only a heading above it said, so a figure cannot be read against the wrong heading.
+
+    `1 | Улаанбаатар` / `1.6 | Мөргөх | 100%` becomes `1.6 | Улаанбаатар: Мөргөх | 100%`; wide tables get column names."""
+    out, group, header = [], "", table[0].split(" | ") if table else []
+    for line in table:
+        cells = line.split(" | ")
+        if re.fullmatch(r"\d", cells[0]) and len(cells) == 2:
+            group = re.sub(r"\s*/([^/]*)/", r", \1", cells[1])
+        elif re.fullmatch(r"\d", cells[0]):
+            group = ""
+        elif group and re.fullmatch(r"\d\.\d+", cells[0]) and len(cells) == 3:
+            cells[1] = f"{group}: {cells[1]}"
+        elif len(cells) == len(header) > 4 and line != table[0]:
+            cells[1:] = [f"{name}: {value}" for name, value in zip(header[1:], cells[1:])]
+        out.append(" | ".join(cells))
+    return out
+
+
+def benefit_limits(contract: list[str]) -> list[str]:
+    """Per-case limit and own share of each benefit, which the coverage table on the product page leaves out."""
+    out, name = [], ""
+    for line in contract:
+        if re.match(r"\d\.\d+\.\s", line):
+            name = line[:120]
+        elif name and re.match(r"(Нэг удаагийн.*тохиолдол|Даатгуулагчийн хариуцах хэсэг).*\d", line) and len(line) < 160:
+            out.append(f"{name} – {line}")
+    return list(dict.fromkeys(out))
+
+
+def with_limits(coverage: list[str], limits: list[str]) -> list[str]:
+    """Writes a per-case limit next to the total it restricts: "$50,000" alone reads as if one illness could get it all."""
+    out = []
+    for row in coverage:
+        name = re.sub(r"^\d+\.\s*", "", row.split(" | ")[0]).lower()
+        key = " ".join(name.split()[:2])
+        notes = [x.split(" – ")[-1].rstrip(". ") for x in limits if key and key in x.lower()] if " | " in row else []
+        out.append(f"{row} ({'; '.join(notes)})" if notes else row)
+    return out
 
 
 # --- Chunking ----------------------------------------------------------------
@@ -201,7 +245,10 @@ class KB:
 def add_product(kb: KB, payload: str, pid: int) -> dict:
     p = next(o for o in objects(payload, r'\{"id":%d,"title":"[^"]*","sub_title"' % pid) if "contract_text" in o)
     name, url = p["title"].strip(), f"{BASE}/products/{pid}"
-    coverage = to_lines(p["body"])
+    coverage = self_contained(to_lines(p["body"]))
+    contract = to_lines(p["contract_text"])
+    limits = benefit_limits(contract)
+    coverage = with_limits(coverage, limits)
     features = [f"{f['title'].strip()}: {plain(f['body'])}" for f in p["features"]]
     risks = [f"{r['title'].strip()}: {plain(r['body'])}" for r in p["risks"]]
 
@@ -214,23 +261,82 @@ def add_product(kb: KB, payload: str, pid: int) -> dict:
 
     pdf = p.get("contract_pdf_url") or url
     kb.add(kind="contract", product=pid, title=f"{name} – гэрээний нөхцөл", url=pdf,
-           section="Гэрээ", lines=to_lines(p["contract_text"]))
+           section="Гэрээ", lines=contract)
     # A second contract variant is near-identical; keep only the passages that differ in substance.
     if len(p.get("contract_covid") or "") > 100:
         kb.add(kind="contract", product=pid, title=f"{name} – ковид-19 багтсан гэрээний хувилбар", url=url,
                section="Гэрээ", lines=to_lines(p["contract_covid"]), keep=re.compile("ковид|covid", re.I))
     return {"id": pid, "name": name, "subtitle": plain(p["sub_title"]), "url": url, "contract_pdf": pdf,
-            "coverage": coverage, "features": features, "risks": risks}
+            "coverage": coverage, "limits": limits, "features": features, "risks": risks}
+
+
+def add_business(kb: KB, pages: list[str]) -> list[dict]:
+    """Products for companies: a name, one sentence and a table each."""
+    lines, out = [page_lines(p) for p in pages], []
+    chrome = set(lines[0]).intersection(*lines[1:])
+    for n, page in zip(BUSINESS_IDS, lines):
+        name, subtitle, *table = [x for x in page if x not in chrome or " | " in x]
+        # The heading of the table is the same on most pages; keep everything from the first row on.
+        table = self_contained([x for x in table if " | " in x])
+        url = f"{BASE}/company-products/{n}"
+        kb.add(kind="product", product=100 + n, title=f"{name} (байгууллагад)", url=url, section="Даатгалын хамгаалалт",
+               lines=[subtitle, *table], split=False)
+        out.append({"id": 100 + n, "name": name, "subtitle": subtitle, "url": url})
+    return out
+
+
+def claim_steps(script: str) -> list[dict]:
+    """The claims page keeps its steps in a script, as a JavaScript literal: `[{id:"car",title:"...",sections:[...`."""
+    start = script.index('[{id:"car"')
+    literal = re.sub(r"'((?:[^'\\]|\\.)*)'", lambda m: json.dumps(m.group(1), ensure_ascii=False), script[start:]) \
+        if "'" in script[start:] else script[start:]
+    # Quote the property names, leaving everything inside strings alone.
+    parts = re.split(r'("(?:[^"\\]|\\.)*")', literal)
+    parts[::2] = [re.sub(r"([{,])(\w+):", r'\1"\2":', p) for p in parts[::2]]
+    return json.JSONDecoder().raw_decode("".join(parts))[0]
+
+
+def block_lines(blocks: list[dict]) -> list[str]:
+    out = []
+    for b in blocks:
+        if b["kind"] == "group":
+            out += [b["title"], *block_lines(b["blocks"])]
+        elif b["kind"] == "list":
+            out += ["- " + (x if isinstance(x, str) else " ".join([x["text"], x.get("downloadHref", "")]).strip()) for x in b["items"]]
+        else:
+            out.append(b["text"])
+    return out
+
+
+def add_claim_steps(kb: KB, page: str) -> int:
+    for src in dict.fromkeys(re.findall(r'/_next/static/chunks/[^"\\?]+\.js', page)):
+        script = fetch(src)
+        if '[{id:"car"' in script and "sections:[" in script:
+            break
+    else:
+        raise SystemExit("Нөхөн төлбөрийн алхмууд олдсонгүй: сайтын бүтэц өөрчлөгдсөн бололтой.")
+    steps, product = claim_steps(script), {"car": 1, "travel": 2, "health": 103}
+    for s in steps:
+        title = s["title"].capitalize() if s["title"].isupper() else s["title"]
+        for part in s["sections"]:
+            kb.add(kind="claims", product=product.get(s["id"]), title=f"Нөхөн төлбөр авах алхам: {title}", url=f"{BASE}/compensation",
+                   section=part["title"], lines=block_lines(part["blocks"]), split=False)
+    return len(steps)
 
 
 def add_news(kb: KB, payload: str) -> int:
     seen: set[str] = set()
-    for n in objects(payload, r'\{"id":\d+,"category_id"') + objects(payload, r'\{"id":\d+,"title":"[^"]*","sub_title"'):
+    items = objects(payload, r'\{"id":\d+,"category_id"') + objects(payload, r'\{"id":\d+,"title":"[^"]*","sub_title"')
+    def day(n: dict) -> str:
+        return str(n.get("created_date") or n.get("created_at") or "")[:10]
+    # Dozens of older articles carry the day they were copied to the new site, which says nothing about their age.
+    per_day = Counter(day(n) for n in {n["id"]: n for n in items}.values())
+    for n in items:
         title = html.unescape(n.get("title") or "").strip()
         if "reading_time" not in n or not title or title in seen or not n.get("active"):
             continue
         seen.add(title)
-        date = str(n.get("created_date") or n.get("created_at") or "")[:10]
+        date = day(n) if per_day[day(n)] <= 5 else "хуучин мэдээ, огноо нь тодорхойгүй"
         kb.add(kind="news", title=f"{title} ({date})", url=f"{BASE}/news/{n['id']}", section="Мэдээ, блог",
                lines=to_lines(n.get("body") or ""))
     return len(seen)
@@ -250,12 +356,14 @@ def page_lines(page: str) -> list[str]:
 
 
 def main() -> None:
-    paths = [f"/products/{i}" for i in PRODUCT_IDS] + ["/", "/compensation", "/about", "/news"]
+    paths = [f"/products/{i}" for i in PRODUCT_IDS] + [f"/company-products/{i}" for i in BUSINESS_IDS] \
+        + ["/compensation", "/about", "/news"]
     with ThreadPoolExecutor(4) as pool:
         pages = dict(zip(paths, pool.map(fetch, paths)))
 
     kb = KB()
     products = [add_product(kb, flight_payload(pages[f"/products/{i}"]), i) for i in PRODUCT_IDS]
+    business = add_business(kb, [pages[f"/company-products/{i}"] for i in BUSINESS_IDS])
     # Lines on both pages are site chrome (menu, footer); only the contact details are worth keeping.
     claims, about = page_lines(pages["/compensation"]), page_lines(pages["/about"])
     chrome = set(claims) & set(about)
@@ -263,20 +371,23 @@ def main() -> None:
                and re.search(r"дүүрэг|өргөн чөлөө|барилга|төв:|Бямба|7575", x)]
     kb.add(kind="company", title="Холбоо барих, цагийн хуваарь", url=BASE, section="Хаяг, утас, ажлын цаг",
            lines=contact, split=False)
+    overview = [x for x in dict.fromkeys(claims) if x not in chrome and len(x) > 2]
+    overview = overview[:next(i for i, x in enumerate(overview) if x.isupper())]  # the guides follow, see add_claim_steps
     kb.add(kind="claims", title="Нөхөн төлбөр авах заавар", url=f"{BASE}/compensation",
-           section="Нөхөн төлбөр", lines=[x for x in dict.fromkeys(claims) if x not in chrome])
+           section="Нөхөн төлбөр", lines=overview)
+    steps = add_claim_steps(kb, pages["/compensation"])
     kb.add(kind="company", title="Мандал даатгалын тухай", url=f"{BASE}/about", section="Компанийн тухай",
            lines=[x for x in about if x not in chrome or x == "Нөхөн төлбөр"], split=False)
     news = add_news(kb, flight_payload(pages["/news"]))
 
-    if len(products) != 5 or any(not p["coverage"] for p in products) or len(kb.chunks) < 100:
+    if len(products) != 5 or any(not p["coverage"] for p in products) or len(business) != 8 or steps < 6 or len(kb.chunks) < 100:
         raise SystemExit("Сайтын бүтэц өөрчлөгдсөн бололтой: kb.json-ийг дарж бичсэнгүй.")
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps({
         "source": BASE, "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        "products": products, "chunks": kb.chunks,
+        "products": products, "business": business, "chunks": kb.chunks,
     }, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"OK: {len(products)} products, {news} news, {len(kb.chunks)} chunks -> {OUT}")
+    print(f"OK: {len(products)} + {len(business)} products, {steps} claim guides, {news} news, {len(kb.chunks)} chunks -> {OUT}")
 
 
 if __name__ == "__main__":

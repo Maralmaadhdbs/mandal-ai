@@ -52,6 +52,7 @@ flowchart TB
     RT --> GR --> MG --> LLM
     RT --> KS
     RT --> TG
+    RT -->|"may this user use it?"| POL
     TG -->|"every call"| POL
     KS -->|"every search"| POL
     TG --> HA
@@ -155,7 +156,7 @@ The model only **proposes** an action. Ordinary code decides whether it runs. Th
 
 Every connector follows one contract: typed inputs and outputs, `read` / `write` / `irreversible` label, data class, sign-in method, rate limit, retry rule, health check. The rest of the platform therefore treats all systems alike.
 
-- **Two identities.** *End-user identity* (OAuth on behalf of the user) is the default, so an agent cannot see more than the person asking. A *service account* is for scheduled jobs only, needs admin approval, and has the narrowest scope.
+- **Three identities.** *End-user identity* (OAuth on behalf of the user) is the default, so an agent cannot see more than the person asking. A *service account* is for scheduled jobs, needs admin approval, and has the narrowest scope. A *public visitor* is someone on a website who has not signed in: the agent then sees only knowledge classified Public, may use only read tools marked as public, and has strict rate limits. To see anything about their own contract, the visitor must sign in first.
 - **Credentials** stay in the vault and are added by the connector worker. The model, the builder and the logs never see them.
 - **Reliability.** Timeouts, retries with backoff for safe calls, idempotency keys for writes, a circuit breaker per system, a queue for slow systems.
 - **Change control.** Connectors are versioned. A changed external tool description is disabled until reviewed, because the description itself can carry an attack.
@@ -197,8 +198,10 @@ flowchart LR
 | Risk | Example | Release rule |
 |---|---|---|
 | Low | Public or internal data, read only | Automatic checks |
-| Medium | Personal data, or reversible writes | One approver |
-| High | Payments, customer-facing messages, irreversible actions | Approver + security, and a person confirms each action |
+| Medium | Personal data, reversible writes, or an audience outside the company | One approver |
+| High | Payments, irreversible actions, messages the agent sends to customers on its own initiative | Approver + security, and a person confirms each action |
+
+Answering a website visitor from Public knowledge is medium risk: an approver releases the agent, and replies then go out without a person confirming each one.
 
 ## 6. Data security
 

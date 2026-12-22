@@ -37,7 +37,7 @@ def passed(row: dict, text: str, meta: dict, error: str | None) -> bool:
 async def one(service: ChatService, row: dict) -> dict:
     text, meta, error = "", {}, None
     async for e in service.ask(None, row["q"]):
-        text += e["text"] if e["type"] == "text" else ""
+        text = "" if e["type"] == "reset" else text + (e["text"] if e["type"] == "text" else "")
         meta = e.get("meta", meta)
         error = e["text"] if e["type"] == "error" else error
     return {"q": row["q"], "ok": passed(row, text, meta, error), "error": error, "answer": text, "meta": meta,

@@ -75,6 +75,8 @@ SYNONYMS = {
     "хаана": "хаяг", "байршил": "хаяг дүүрэг", "утас": "лавлах төв 7575-2000", "холбогдох": "хаяг лавлах төв", "claim": "нөхөн төлбөр", "insurance": "даатгал",
     "travel": "аяллын", "child": "хүүхдийн", "цагийн": "ажлын цаг", "ажилладаг": "ажлын цаг хуваарь",
     "covid": "ковид", "корона": "ковид", "байгуулагдсан": "компани анхны гараагаа эхлүүлж", "захирал": "захирал гүйцэтгэх", "дивиденд": "ногдол ашиг",
+    "зарах": "гэрээг цуцлах хураамж эргүүлэн буцаан", "зарсан": "гэрээг цуцлах хураамж эргүүлэн буцаан",
+    "зарчих": "гэрээг цуцлах хураамж эргүүлэн буцаан", "буцааж": "гэрээг цуцлах хураамж эргүүлэн буцаан",
 }
 _SYN = {fold(k): words(v) for k, v in SYNONYMS.items()}
 
@@ -82,8 +84,16 @@ PRODUCT_TERMS = {
     1: ["автомашин", "машин", "тээврийн хэрэгсэл", "жолооч", "каско", "толин", "дугуй", "мөргөлдсөн", "мөргүүлсэн"],
     2: ["гадаад", "виз", "шенген", "schengen", "нислэг", "онгоц", "travel", "европ", "солонгос", "япон", "хятад", "турк", "тайланд", "америк"],
     3: ["дотоод", "хөдөө", "орон нутаг аялал"],
-    4: ["хүүхэд", "охин", "сурагч", "child"],
+    4: ["хүүхэд", "хүүхдийн", "хүүхдээ", "охин", "сурагч", "child"],
     5: ["хувь хүн", "гэнэтийн ослын даатгал", "45000"],
+    101: ["хүнд машин", "машин механизм", "экскаватор", "кран", "бульдозер"],
+    102: ["ачаа тээврийн", "карго", "cargo"],
+    103: ["эрүүл мэндийн даатгал", "ажилтны эрүүл мэнд", "жаргалан", "health"],
+    104: ["удирдах албан тушаалтан", "захирлын хариуцлага", "удирдлагын хариуцлага"],
+    105: ["ерөнхий хариуцлага", "байгууллагын хариуцлага"],
+    106: ["ажил олгогч", "үйлдвэрлэлийн осол"],
+    107: ["давхар даатгал"],
+    108: ["барилга угсралт", "барилгын ажил", "гүйцэтгэгчийн эрсдэл"],
 }
 _TERMS = {pid: [[w[:6] for w in words(t)] for t in terms] for pid, terms in PRODUCT_TERMS.items()}
 
@@ -105,6 +115,8 @@ class Chunk:
     text: str
 
 
+_POSTS = re.compile(r"захирал|удирдлага|zahiral|udirdlaga|\bceo\b|director", re.I)
+_DETAIL = re.compile(rf"(?:^| )(?:{fold('дэлгэрэнгүй')[:7]}|{fold('танилцуул')[:7]}|{fold('тайлбарла')[:7]})")
 KIND_BOOST = {"product": 1.2, "faq": 1.25, "claims": 1.15, "company": 1.0, "contract": 1.0, "news": 0.55}
 
 
@@ -114,6 +126,7 @@ class Index:
     def __init__(self, path: Path = KB_PATH):
         raw = json.loads(path.read_text(encoding="utf-8"))
         self.products: list[dict] = raw["products"]
+        self.business: list[dict] = raw["business"]
         self.fetched_at: str = raw["fetched_at"]
         self.chunks = [Chunk(**c) for c in raw["chunks"]]
         self.postings: dict[str, list[tuple[int, int]]] = defaultdict(list)
@@ -127,9 +140,9 @@ class Index:
         self.avg = sum(self.length) / len(self.length)
 
     def exclusions(self, product: int) -> list[Chunk]:
-        """Where a product's "we do not pay when..." list starts (the short FAQ version if there is one)."""
-        found = [c for c in self.chunks if c.product == product and "ОЛГОХГҮЙ" in c.section.upper()]
-        return ([c for c in found if c.kind == "faq"] or found)[:2]
+        """A product's "we do not pay when..." lists: the short FAQ version first, then the contract."""
+        found = [c for c in self.chunks if c.product == product and re.search("ОЛГОХГҮЙ|ХАМААРАХГҮЙ", c.section.upper())]
+        return sorted(found, key=lambda c: c.kind != "faq")[:4]
 
     def gather(self, text: str, *, context: str = "", products: set[int] | None = None, k: int = 7) -> list[Chunk]:
         """Search results plus the exclusions of the product in question.
@@ -138,6 +151,9 @@ class Index:
         hits = self.search(text, context=context, products=products, k=k)
         if products and len(products) <= 2:
             hits += [c for p in sorted(products) for c in self.exclusions(p) if c not in hits]
+        if products and len(products) == 1 and _DETAIL.search(" ".join(words(text))):
+            hits += [c for c in self.chunks if c.product in products and c not in hits and (
+                c.kind in ("product", "faq") or re.search("ОЛГОХГҮЙ|НӨХӨН ТӨЛБӨР", c.section.upper()))][:14]
         return hits
 
     def _query(self, text: str, context: str) -> dict[str, float]:
@@ -169,5 +185,7 @@ class Index:
             scores[i] *= KIND_BOOST[c.kind]
             if products and c.product is not None:
                 scores[i] *= 1.5 if c.product in products else 0.5
-        ranked = sorted(scores, key=lambda i: (-scores[i], i))[:k]
+            if c.kind == "news" and _POSTS.search(text):
+                scores[i] = 0.0  # an old appointment must not compete with the company page
+        ranked = sorted((i for i in scores if scores[i]), key=lambda i: (-scores[i], i))[:k]
         return [self.chunks[i] for i in ranked]

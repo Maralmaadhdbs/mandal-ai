@@ -1,13 +1,18 @@
 """HTTP layer.  Run: uvicorn app.main:app"""
 from __future__ import annotations
 
+import hmac
 import json
 import logging
+import os
+import time
+from collections import defaultdict, deque
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -20,6 +25,8 @@ from .chat import ChatService  # noqa: E402  (reads the environment)
 from .gemini import ModelError  # noqa: E402
 
 STATIC = Path(__file__).parent / "static"
+PER_MINUTE = 60  # requests from one address; an office shares one, and a spoken turn takes three
+MAX_JSON = 1_000_000  # bytes, more than eight long past turns
 MAX_AUDIO = 2_000_000  # bytes, about a minute of 16 kHz WAV
 
 
@@ -35,6 +42,39 @@ app = FastAPI(title="Мандал даатгалын AI зөвлөх", lifespan=
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
+recent: defaultdict[str, deque] = defaultdict(deque)
+
+
+def too_many(request: Request) -> bool:
+    """Keeps one visitor from using up the free quota for everyone. Counted per server process."""
+    # Vercel sets this header itself; elsewhere a visitor could make it up.
+    who = request.headers.get("x-forwarded-for", "") if os.getenv("VERCEL") else request.client.host if request.client else ""
+    now = time.monotonic()
+    if len(recent) > 5000:
+        recent.clear()
+    times = recent[who]
+    while times and now - times[0] > 60:
+        times.popleft()
+    times.append(now)
+    return len(times) > PER_MINUTE
+
+
+@app.middleware("http")
+async def limit(request: Request, call_next):
+    if request.method == "POST" and too_many(request):
+        return failed(429, "Хэт олон хүсэлт ирлээ. Нэг минутын дараа дахин оролдоно уу.")
+    if request.method == "POST" and request.url.path != "/api/transcribe":  # that one counts while reading
+        size = request.headers.get("content-length", "")
+        if not size.isdigit() or int(size) > MAX_JSON:
+            return failed(413, "Хүсэлт хэт урт байна.")
+    return await call_next(request)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid(request: Request, error: RequestValidationError) -> JSONResponse:
+    return failed(422, "Асуулт хоосон эсвэл хэт урт байна.")  # the default reply echoes the input and fails on half an emoji
+
+
 class PastTurn(BaseModel):
     question: str = Field(max_length=2000)
     answer: str = Field(max_length=8000)
@@ -48,7 +88,8 @@ class ChatRequest(BaseModel):
 
 
 class SpeakRequest(BaseModel):
-    session_id: str = Field(max_length=64)
+    text: str = Field(min_length=1, max_length=2000)
+    signature: str = Field(max_length=64)
 
 
 @app.post("/api/chat")
@@ -86,12 +127,11 @@ async def transcribe(request: Request):
 
 @app.post("/api/speak")
 async def speak(body: SpeakRequest, request: Request):
-    """Reads the last answer of a session. It takes no text, so it cannot be made to say anything else."""
+    """Reads an answer aloud. The signature proves that this server wrote the text."""
     service: ChatService = request.app.state.chat
-    text = service.last_answer(body.session_id)
-    if not service.model or not text:
-        return failed(404, "Унших хариулт алга.")
-    audio = service.model.speak(text)
+    if not service.model or not hmac.compare_digest(service.sign(body.text).encode(), body.signature.encode()):
+        return failed(403, "Унших хариулт алга.")
+    audio = service.model.speak(body.text)
     try:
         first = await anext(audio)  # a failure here can still be reported as an error
     except (ModelError, StopAsyncIteration) as e:

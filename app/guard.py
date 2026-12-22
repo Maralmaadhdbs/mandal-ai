@@ -11,8 +11,14 @@ import re
 NOTICE = "Энэ хэсгийн тоон мэдээллийг албан эх сурвалжаас баталгаажуулж чадсангүй тул 7575-2000 дугаараас лавлана уу."
 
 _NUM = re.compile(r"\d{1,3}(?:[,\u00a0 ]\d{3})+(?!\d)|\d+(?:\.\d+)?")
-_SCALE = [("их наяд", 10**12), ("тэрбум", 10**9), ("сая", 10**6), ("мянга", 10**3), ("мянган", 10**3)]
-_UNIT = re.compile(r"\s*(?:%|₮|\$|хувь|төг|ам\.?\s?дол|дол|хоног|өдөр|өдр|цаг|сар|жил|нас|мян|сая|тэрбум|минут)", re.I)
+_SCALE = [("их наяд", 10**12), ("тэрбум", 10**9), ("сая", 10**6), ("мянга", 10**3), ("мянган", 10**3),
+          ("million", 10**6), ("billion", 10**9), ("thousand", 10**3)]
+_UNIT = re.compile(r"[^\S\n]*(?:%|₮|\$|хув[ьи]|төг|ам\.?\s?дол|дол|(?:ажлын|хуанлийн)\s|хоног|өдөр|өдр|цаг|сар|жил|нас|мян|сая|тэрбум|минут"
+                   r"|percent|(?:working |business |calendar )?(?:day|week|month|year|hour)|million|billion|thousand|tugrik|tögrög|mnt|usd|dollar)", re.I)
+_PERCENT = re.compile(r"[^\S\n]*(?:(?:ба|болон) түүнээс (?:дээш|доош) )?(?:%|хув[ьи]|percent)", re.I)
+_RANGE = re.compile(r"[^\S\n]*[-–—][^\S\n]*(?=\d)")  # "5-10 хоног": the first figure has the unit of the second
+_NAMED = re.compile(r"(?:багц|хувилбар|№)\s*$", re.I)  # "Багц 1 - 5 сая" is a name and an amount, not a range
+_NEGATED = re.compile(r"биш|үгүй|буруу|\w{2}гүй\b|\bnot?\b|n't\b", re.I)
 _LIST_MARKER = re.compile(r"^\s*(?:[-*•]\s*)?(?:\*\*)?\d{1,2}[.)]\s", re.M)
 # Figures written as words that `digits` could not read cannot be checked, so they are not let through.
 _SPELLED = re.compile(r"(?<!\w)(?<!\d )(?:арав|арван|хорь|хорин|гуч|гучин|дөч|дөчин|тавь|тавин|жар|жаран|дал|далан|ная|наян|ер(?! нь)|ерэн"
@@ -70,26 +76,43 @@ def digits(sentence: str) -> str:
     return _RUN.sub(rewrite, sentence)
 
 
-def _numbers(text: str) -> list[tuple[float, float, bool]]:
-    """(value as written, value with сая/мянга applied, carries a unit) for each figure."""
+def _numbers(text: str) -> list[tuple[float, float, bool, bool]]:
+    """(value as written, value with сая/мянга applied, carries a unit, is a percentage) for each figure."""
     out = []
     for m in _NUM.finditer(text):
-        value = float(re.sub(r"[,\u00a0 ]", "", m.group()))
-        tail = text[m.end():m.end() + 12].lower().lstrip()
+        value, end = float(re.sub(r"[,\u00a0 ]", "", m.group())), m.end()
+        if not _UNIT.match(text, end) and (dash := _RANGE.match(text, end)) and not _NAMED.search(text[:m.start()]):
+            end = _NUM.match(text, dash.end()).end()
+        tail = text[end:end + 12].lower().lstrip()
         scale = next((s for word, s in _SCALE if tail.startswith(word)), 1)
-        has_unit = bool(_UNIT.match(text[m.end():])) or text[:m.start()].rstrip().endswith("$")
-        out.append((value, round(value * scale, 4), has_unit))
+        has_unit = bool(_UNIT.match(text, end)) or text[:m.start()].rstrip().lower().endswith(("$", "₮", "usd", "mnt"))
+        out.append((value, round(value * scale, 4), has_unit, bool(_PERCENT.match(text, end))))
     return out
 
 
-def evidence_numbers(*texts: str) -> set[float]:
-    return {v for t in texts for raw, scaled, _ in _numbers(t) for v in (raw, scaled)}
+def evidence_numbers(*texts: str) -> set:
+    """Figures the sources contain. Percentages are kept apart, so that 102 in a phone number is not "102%"."""
+    out = set()
+    for t in texts:
+        spelled = "\n".join(digits(part) for part in re.split(r"\n|\. ", t))
+        for raw, scaled, _, percent in _numbers(t + "\n" + spelled):
+            out |= {("%", raw)} if percent else {raw, scaled}
+    return out
 
 
-def unsupported(sentence: str, allowed: set[float]) -> list[float]:
+def customer_numbers(*texts: str) -> set:
+    """Figures the customer mentioned. A percentage among them may be denied, never confirmed."""
+    return {("?", v[1]) if isinstance(v, tuple) else v for v in evidence_numbers(*texts)}
+
+
+def unsupported(sentence: str, allowed: set) -> list[float]:
     body = _LIST_MARKER.sub("", re.sub(r"https?://\S+", "", sentence))
     bad = []
-    for raw, scaled, has_unit in _numbers(body):
+    for raw, scaled, has_unit, percent in _numbers(body):
+        if percent:
+            if ("%", raw) not in allowed and not (("?", raw) in allowed and _NEGATED.search(body)):
+                bad.append(raw)
+            continue
         if raw <= 10 and raw == scaled and not has_unit:
             continue  # counting words such as "3 багц"
         if scaled not in allowed:
@@ -100,7 +123,7 @@ def unsupported(sentence: str, allowed: set[float]) -> list[float]:
 class SentenceGate:
     """Buffers streamed text and releases complete sentences whose figures are all supported."""
 
-    def __init__(self, allowed: set[float], spelled: bool = True):
+    def __init__(self, allowed: set, spelled: bool = True):
         self.spelled = spelled  # whether figures written as words are acceptable
         self.allowed, self.buf, self.blocked, self._noticed = allowed, "", [], False
         self.cited: list[int] = []
@@ -110,7 +133,7 @@ class SentenceGate:
         sentence = _MARKER.sub("", sentence)
         if not self.spelled:
             sentence = digits(sentence)
-        bad = unsupported(sentence, self.allowed)
+        bad = unsupported(digits(sentence), self.allowed)  # words are checked too, but shown as written
         if not self.spelled:
             bad = bad + _SPELLED.findall(sentence)
         if not bad:

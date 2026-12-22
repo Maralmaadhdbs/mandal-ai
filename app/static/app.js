@@ -81,18 +81,20 @@ function drawList() {
 }
 
 let undo = 0;
+const deleted = new Set(); // an answer still arriving must not bring a deleted chat back
 function remove(gone) {
-  const ids = new Set(gone.map(c => c.id));
+  const ids = new Set(gone.map(c => c.id)); ids.forEach(id => deleted.add(id));
   write(read().filter(c => !ids.has(c.id)));
   if (ids.has(chat.id)) open(fresh());
   const t = $("toast"); t.hidden = false; clearTimeout(undo);
   t.firstElementChild.textContent = gone.length > 1 ? "Бүх чат устлаа." : "Чат устлаа.";
-  t.lastElementChild.onclick = () => { t.hidden = true; write([...gone, ...read()]); };
+  t.lastElementChild.onclick = () => { t.hidden = true; ids.forEach(id => deleted.delete(id)); write([...gone, ...read()]); };
   undo = setTimeout(() => t.hidden = true, 7000);
 }
 
 // --- conversation -------------------------------------------------------------
-const activeSession = () => chat.session;
+let speech = null; // the last spoken answer, signed by the server
+const lastSpeech = () => speech;
 const pending = c => c.turns.some(t => t.busy);
 const down = () => { const m = document.querySelector("main"); m.scrollTop = m.scrollHeight; };
 const add = (cls, html = "") => { const d = document.createElement("div"); d.className = cls; d.innerHTML = html; log.append(d); return d; };
@@ -145,6 +147,7 @@ async function ask(text, voice = false) { // true when an answer arrived
   show(t); refresh();
   try {
     const r = await fetch("/api/chat", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ message: text, session_id: own.session, voice, history }) });
+    if (r.status === 429) { t.error = (await r.json()).error; throw 0; }
     if (!r.ok) throw 0;
     const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
     for (;;) {
@@ -155,14 +158,15 @@ async function ask(text, voice = false) { // true when an answer arrived
         const e = JSON.parse(buf.slice(6, i)); buf = buf.slice(i + 2);
         if (e.type === "session") own.session = e.session_id;
         else if (e.type === "text") { t.a += e.text; draw(t); }
+        else if (e.type === "reset") { t.a = ""; draw(t); }
         else if (e.type === "error") t.error = e.text;
-        else if (e.type === "done") { t.done = true; t.sources = e.sources; }
+        else if (e.type === "done") { t.done = true; t.sources = e.sources; speech = e.speech; }
       }
     }
     if (!t.done && !t.error) throw 0;
-  } catch { t.error = "Серверт холбогдож чадсангүй. Дахин оролдоно уу."; }
+  } catch { t.error ||= "Серверт холбогдож чадсангүй. Дахин оролдоно уу."; }
   t.busy = false; own.at = Date.now(); draw(t);
-  if (t.done) save(own);
+  if (t.done && !deleted.has(own.id)) save(own);
   if (own === chat) { refresh(); if (!voice) q.focus(); }
   return !!t.done;
 }
@@ -178,7 +182,7 @@ $("shade").onclick = () => menu(false);
 document.onkeydown = e => { if (e.key === "Escape" && document.body.classList.contains("menu")) { menu(false); $("menu").focus(); } };
 $("more").onclick = () => $("about").showModal(); $("close").onclick = () => $("about").close();
 $("new").onclick = () => open(fresh());
-$("clear").onclick = () => { $("about").close(); remove(read()); };
+$("clear").onclick = () => { $("about").close(); if (pending(chat)) { deleted.add(chat.id); open(fresh()); } remove(read()); };
 $("f").onsubmit = e => { e.preventDefault(); if (pending(chat)) return; const t = q.value; q.value = ""; q.style.height = ""; ask(t); };
 q.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("f").requestSubmit(); } };
 q.oninput = () => { q.style.height = "auto"; q.style.height = q.scrollHeight + "px"; };
