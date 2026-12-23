@@ -35,7 +35,7 @@ footer{width:min(100% - 3rem,56rem);margin:0 auto;padding-bottom:1.4rem}
 .home #log,.home footer{width:min(100% - 3rem,73.5rem)}
 
 /* start screen */
-.hello{display:grid;grid-template-columns:1fr 1.09fr;gap:.8rem;padding-top:6rem}.hello>*{grid-column:1/-1}.folded .hello{padding-top:2rem}
+.hello{display:grid;grid-template-columns:1fr 1fr;gap:.8rem;padding-top:6rem}.hello>*{grid-column:1/-1}.folded .hello{padding-top:2rem}
 .hero{display:flex;align-items:flex-end;gap:2.6rem;margin-bottom:-.8rem}.hero img{width:13.5rem;height:auto;margin-left:.4rem;mix-blend-mode:lighten;-webkit-mask:radial-gradient(closest-side,#000 82%,#0000) center/118% 128% no-repeat;mask:radial-gradient(closest-side,#000 82%,#0000) center/118% 128% no-repeat}
 .hero div{padding-bottom:3.6rem}.hero h2{margin:0;font-size:2.35rem;line-height:1.28;font-weight:600}.hero em{font-style:normal;color:var(--sky)}.hero p{margin:.5rem 0 0;font-size:1.2rem;color:#d5dcf0}
 .urgent{display:flex;align-items:center;gap:2.2rem;min-height:6.6rem;padding:1rem 2.3rem 1rem 2.5rem;text-align:left;border-radius:1.4rem;border:1px solid #3a57b8;background:linear-gradient(100deg,#25408f,#1b3075 60%,#1d3583)}.urgent:hover{border-color:var(--sky)}
@@ -43,9 +43,9 @@ footer{width:min(100% - 3rem,56rem);margin:0 auto;padding-bottom:1.4rem}
 .urgent>span,.topic>span{flex:1;min-width:0}.urgent b,.topic b{display:block;font-size:1.32rem;font-weight:600;line-height:1.4}.urgent span span,.topic span span{color:#cdd6f2;font-size:1.13rem}
 .urgent>u{display:flex;align-items:center;gap:.7rem;padding:.85rem 1.9rem .85rem 2.9rem;border-radius:2rem;background:#3c59ae;text-decoration:none;font-weight:600;white-space:nowrap}.urgent>u svg{width:1.3rem;height:1.3rem}
 .hello h3{display:flex;align-items:center;gap:.9rem;margin:1.2rem 0 .4rem;font-size:1.4rem;font-weight:600}.hello h3 svg{color:var(--sky)}
-.topic{grid-column:auto;display:flex;align-items:center;gap:2.1rem;min-height:5.65rem;padding:.6rem 1.4rem .6rem 1.9rem;text-align:left;border-radius:1.25rem;border:1px solid var(--line);background:linear-gradient(100deg,#111c3b,#17234a)}.topic:hover{border-color:#5673d8}
-.topic>i{display:grid;place-items:center;width:4.4rem;height:4.4rem;flex:none;border-radius:1rem;background:#142a66;color:#5b80ff}.topic>i svg{width:3.300rem;height:3.300rem}
-.topic>u{display:grid;place-items:center;width:2.5rem;height:2.5rem;flex:none;border-radius:50%;background:#28355f}
+.topic{grid-column:auto;display:flex;align-items:center;gap:1.1rem;min-height:4.3rem;padding:.5rem 1.1rem;text-align:left;border-radius:1rem;border:1px solid var(--line);background:linear-gradient(100deg,#111c3b,#17234a)}.topic:hover{border-color:#5673d8}
+.topic>i{display:grid;place-items:center;width:3.1rem;height:3.1rem;flex:none;border-radius:.8rem;background:#142a66;color:#5b80ff}.topic>i svg{width:2.2rem;height:2.2rem}.topic b{font-size:1.14rem}.topic span span{font-size:1rem}
+.topic>u{display:grid;place-items:center;width:2rem;height:2rem;flex:none;border-radius:50%;background:#28355f}
 
 /* conversation */
 .me{align-self:flex-end;max-width:82%;padding:.7rem 1.15rem;border-radius:1.25rem 1.25rem .3rem 1.25rem;background:var(--blue);white-space:pre-wrap;overflow-wrap:anywhere}
@@ -66,7 +66,7 @@ form button{display:grid;place-items:center;width:3.9rem;height:3.9rem;flex:none
 dialog{max-width:min(34rem,100vw - 2rem);padding:1.6rem 1.8rem;border:1px solid var(--line);border-radius:1.25rem;background:#131e3d;color:var(--ink)}dialog::backdrop{background:#020817b3}dialog h2{margin:0 0 .8rem;font-size:1.35rem}dialog p{margin:0 0 .8rem;color:#d5dcf0}dialog div{display:flex;justify-content:flex-end;gap:.7rem;margin-top:1.3rem}#close{background:var(--blue);border-color:var(--blue)}
 #toast{position:fixed;z-index:4;left:50%;bottom:10.5rem;transform:translateX(-50%);display:flex;gap:1rem;padding:.7rem 1.2rem;border-radius:.9rem;background:#fff;color:#0d1b41;white-space:nowrap}#toast button{font-weight:600;text-decoration:underline;text-underline-offset:3px}
 
-@media (min-width:821px) and (max-height:820px){.hello{padding-top:1.5rem}.hero img{width:11rem}.hero div{padding-bottom:2rem}#side{padding-top:1.4rem}.brand{margin-bottom:1.6rem}.trust{height:9rem}form{min-height:4.4rem}form button{width:3.2rem;height:3.2rem}.topic{min-height:4.9rem}.topic>i{width:3.700rem;height:3.700rem}.urgent{min-height:5.600rem}}
+@media (min-width:821px) and (max-height:820px){.hello{padding-top:1.5rem}.hero img{width:11rem}.hero div{padding-bottom:2rem}#side{padding-top:1.4rem}.brand{margin-bottom:1.6rem}.trust{height:9rem}form{min-height:4.4rem}form button{width:3.2rem;height:3.2rem}.topic{min-height:4rem}.urgent{min-height:5.600rem}}
 @media (max-width:820px){
   html{font-size:15px}
   #side,.folded #side{display:flex;position:fixed;inset:0 auto 0 0;z-index:3;width:min(20rem,86vw);transform:translateX(-100%);visibility:hidden;transition:transform .2s,visibility .2s}
@@ -75,7 +75,7 @@ dialog{max-width:min(34rem,100vw - 2rem);padding:1.6rem 1.8rem;border:1px solid 
   button.end{opacity:1}i.end{display:none}
   #log,footer,.home #log,.home footer{width:calc(100% - 2rem)}#log{padding-top:.5rem}
   .hello,.folded .hello{display:flex;flex-direction:column;align-items:stretch;padding-top:0}.hero{gap:.8rem}.hero img{width:7rem;margin:0}.hero div{padding-bottom:1.2rem}.hero h2{font-size:1.4rem}.hero p{font-size:1rem}
-  .urgent{flex-wrap:wrap;gap:.8rem 1rem;padding:1rem}.urgent>u{width:100%;justify-content:center;padding:.6rem}.topic{gap:1rem;padding:.5rem 1rem;min-height:4.6rem}.topic>i{width:3.200rem;height:3.200rem}.topic>i svg{width:2.300rem;height:2.300rem}.urgent b,.topic b{font-size:1.12rem}.urgent span span,.topic span span{font-size:1rem}
+  .urgent{flex-wrap:wrap;gap:.8rem 1rem;padding:1rem}.urgent>u{width:100%;justify-content:center;padding:.6rem}.topic{gap:.9rem;padding:.4rem .9rem;min-height:3.8rem}.topic>i{width:2.6rem;height:2.6rem}.topic>i svg{width:1.8rem;height:1.8rem}.urgent b{font-size:1.12rem}.topic b{font-size:1.05rem}.urgent span span{font-size:1rem}.topic span span{font-size:.94rem}
   form{min-height:3.800rem;padding:.35rem .4rem .35rem .8rem}form button{width:3rem;height:3rem}#mic{width:2.800rem;height:2.800rem}footer{padding-bottom:.8rem}.note{font-size:12.5px;gap:.2rem .6rem}.note>svg{display:none}.home #page:before{opacity:.55}
 }
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}

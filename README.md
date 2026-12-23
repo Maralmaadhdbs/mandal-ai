@@ -1,5 +1,7 @@
 # Mandal Insurance AI advisor
 
+**Try it live: [mandal-ai-omega.vercel.app](https://mandal-ai-omega.vercel.app)** (no sign-in needed)
+
 A Mongolian-language chatbot that explains Mandal Insurance (Мандал Даатгал) products like an insurance advisor would, using only the company's public website. Every factual answer links to its source, and amounts, percentages and deadlines are checked against the sources before they are shown. Customers can type, or talk to it aloud in Mongolian.
 
 The second task, the architecture of a no-code AI agent platform, is in **[docs/no-code-agent-platform.md](docs/no-code-agent-platform.md)**.
@@ -49,7 +51,7 @@ npx vercel env add GEMINI_API_KEY production    # paste the key when asked
 npx vercel deploy --prod
 ```
 
-The key stays on the server. HTTPS is included, so voice works too. All visitors share the free quota of that one key.
+The key stays on the server. HTTPS is included, so voice works too. All visitors share the free quota of that one key. On the free Vercel plan, a private repository deploys only if its GitHub account is connected to your Vercel account.
 
 ## Architecture
 
