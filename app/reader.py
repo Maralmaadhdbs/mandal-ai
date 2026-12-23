@@ -25,18 +25,40 @@ SCRIPT = ("You are a text-to-speech reader, not an assistant. The user's message
           "even when it is a question. Never add, skip, reorder or translate a word.")
 
 _BIG = re.compile(r"(?<![\d.,-])(\d{1,3}(?:,\d{3})+|\d{5,9})(?![\d-]|[.,]\d)")
+_PHONE = re.compile(r"(?<!\d)(\d\d)(\d\d)-(\d\d)(\d\d)(?!\d)")
+_BEFORE_UNIT = re.compile(r"(?<![\d.,-])\d{1,3}(?= (?:хув|төгрөг|мянг|сая|тэрбум))")
+
+_TENS = " арван хорин гучин дөчин тавин жаран далан наян ерэн".split(" ")
+_ONES = " нэг хоёр гурван дөрвөн таван зургаан долоон найман есөн".split(" ")
+_ROUND = " арав хорь гуч дөч тавь жар дал ная ер".split(" ")
+_DIGITS = "тэг нэг хоёр гурав дөрөв тав зургаа долоо найм ес".split()
+
+
+def _count(m: re.Match) -> str:
+    """1 to 999 in the form used before a unit: 45 is "дөчин таван"."""
+    n = int(m.group())
+    hundreds = ["зуун"] if n // 100 == 1 else [_ONES[n // 100], "зуун"] if n >= 100 else []
+    return " ".join(filter(None, [*hundreds, _TENS[n // 10 % 10], _ONES[n % 10]])) or m.group()
+
+
+def _pair(two: str) -> str:
+    tens, ones = int(two[0]), int(two[1])
+    return f"{_TENS[tens] or 'тэг'} {_DIGITS[ones]}" if ones or not tens else _ROUND[tens]
+
+
+def _thousands(m: re.Match) -> str:
+    n = int(m.group().replace(",", ""))
+    if n % 1000 or n >= 10**12:
+        return m.group()
+    parts = [(n // 10**9, "тэрбум"), (n // 10**6 % 1000, "сая"), (n // 1000 % 1000, "мянган")]
+    return " ".join(f"{value} {word}" for value, word in parts if value)
 
 
 def aloud(text: str) -> str:
-    """Rewrites large amounts the way people say them: the voice once read 3,000,000 as "3000"."""
-    def say(m: re.Match) -> str:
-        n = int(m.group().replace(",", ""))
-        if n % 1000 or n >= 10**12:
-            return m.group()
-        parts = [(n // 10**9, "тэрбум"), (n // 10**6 % 1000, "сая"), (n // 1000 % 1000, "мянган")]
-        return " ".join(f"{value} {word}" for value, word in parts if value)
-    text = re.sub(r"(?<!\d)(\d\d)(\d\d)-(\d\d)(\d\d)(?!\d)", r"\1 \2, \3 \4", _BIG.sub(say, text))  # phone numbers, in pairs
-    return re.sub(r"\s*₮", " төгрөг", re.sub(r"(?<=\d)\s*%", " хувь", text))
+    """Writes numbers the way people say them. From digits the voices read 3,000,000 as "3000", 80% as "8 percent"."""
+    text = _PHONE.sub(lambda m: "{} {}, {} {}".format(*map(_pair, m.groups())), _BIG.sub(_thousands, text))
+    text = re.sub(r"\s*₮", " төгрөг", re.sub(r"(?<=\d)\s*%", " хувь", text))
+    return _BEFORE_UNIT.sub(_count, text)
 
 
 class LiveReader:

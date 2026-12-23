@@ -25,7 +25,7 @@ HEAR_MODELS = ["gemini-transcribe-1", "gemini-3.5-transcribe"]
 # Most natural first. The free tier allows about 10 requests a day for each, so the older ones are reserves.
 SPEAK_MODELS = ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts", "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts"]
 STYLED = set(SPEAK_MODELS[:2])  # the older ones refuse a request that sets a speaking style
-VOICE = "Vindemiatrix"
+VOICE = "Kore"
 STYLE = "warm, relaxed phone conversation, like a kind Mongolian colleague talking to a friend, natural pace, not reading"
 SLOW_START = 4.0  # seconds without any text before moving on
 LOST = "AI үйлчилгээтэй холбогдож чадсангүй. Интернэтээ шалгаад дахин оролдоно уу."
