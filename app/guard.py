@@ -31,9 +31,9 @@ _WORD = "|".join(sorted([*_ONES, *_TENS, "зуу", "зуун", "мянга", "м
 _RUN = re.compile(rf"(?<!\w)(?<!\d )(?:{_WORD})(?:\s+(?:{_WORD}))*(?!\w)(?! нь)", re.I)
 # "102" once came back as "нэг зуу" (100). 100 is also a real percentage, so a phone number in words is never converted.
 _PHONE = re.compile(r"дугаар|утас|залга", re.I)
-_MARKER = re.compile(r"\s*\[(\d{1,2}(?:\s*,\s*\d{1,2})*)\]")
+_MARKER = re.compile(r"\s*\[\d{1,2}(?:\s*,\s*\d{1,2})*\](?:\s*,\s*\[\d{1,2}(?:\s*,\s*\d{1,2})*\])*")
 # A marker can follow the full stop ("... 80%. [3] Next"), so it belongs to the sentence before it.
-_BOUNDARY = re.compile(r"\n+|(?:(?<=[^\d\s][.!?…])|(?<=\d%[.!?])|(?<=\]))\s+(?!\s*\[)")
+_BOUNDARY = re.compile(r"\n+|(?:(?<=[^\d\s][.!?…])|(?<=\d%[.!?])|(?<=\]))\s+(?!\s*[\[,])")
 
 
 def _value(words: list[str]) -> int | None:
@@ -129,7 +129,7 @@ class SentenceGate:
         self.cited: list[int] = []
 
     def _check(self, sentence: str) -> str:
-        markers = [int(n) for m in _MARKER.finditer(sentence) for n in m.group(1).split(",")]
+        markers = [int(n) for m in _MARKER.finditer(sentence) for n in re.findall(r"\d+", m.group())]
         sentence = _MARKER.sub("", sentence)
         if not self.spelled:
             sentence = digits(sentence)

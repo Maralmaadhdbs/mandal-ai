@@ -69,7 +69,12 @@ SPOKEN = ("The customer is speaking, and your answer will be read aloud. Talk th
           "залгачихаарай». Always address the customer as «та», politely. "
           "No lists, tables, headings or bold. Write every number in digits exactly as in the documents (102, 80, 7575-2000), "
           "never spelled out in words, and never rounded or called approximate. Write units as words (төгрөг, ам.доллар, хувь). "
-          "The question was transcribed from speech, so read past misheard words. Source numbers are still required.")
+          "The question was transcribed from speech, so read past misheard words. "
+          "Source numbers are still required.")
+# Stands after the question: placed earlier, the model overlooked it and answered whatever word it recognised.
+UNCLEAR = ("Check first: can you tell what the customer is asking or saying above? Speech recognition sometimes returns scattered words, "
+           "and one familiar word in them (машин, даатгал) is not a question. If you cannot, reply with exactly this and nothing else: "
+           "«Уучлаарай, сайн сонсогдсонгүй. Асуултаа дахин хэлж өгнө үү?» If you can, answer as instructed.")
 SPOKEN_WORDS = ["Мандал Даатгал", "франшиз", "мөргөвөл", "мөргөсөн", "мөргөчихлөө", "мөргүүлсэн", "шүргэсэн", "мөндөр",
                 "согтуу", "осол", "хувь", "хэдэн хувь", "олгох", "багцууд", "виз", "Шенген"]
 CUT_OFF = "Уучлаарай, холболт тасарч хариулт дутуу ирлээ. Асуултаа дахин илгээнэ үү."
@@ -150,7 +155,7 @@ class ChatService:
             {"text": f"Documents found for this question:\n{docs}"}, *([{"text": SPOKEN}] if voice else []),
             # Earlier answers are kept without their marks, and the model would otherwise copy that style.
             {"text": "Mark every fact with its document number, such as [3], even though earlier answers show no marks."},
-            {"text": f"Customer: {question}"}]})
+            {"text": f"Customer: {question}"}, *([{"text": UNCLEAR}] if voice else [])]})
         return contents
 
     # --- conversation ----------------------------------------------------------

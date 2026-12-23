@@ -300,6 +300,13 @@ def test_people_behind_the_customer_do_not_keep_the_microphone_open():
     assert 5000 < ended < 5700 and kept and hushed
 
 
+@pytest.mark.parametrize("marks", ["[3][8]", "[3], [8]", "[3, 8]", "[3] , [8]"])
+def test_several_source_marks_leave_no_comma_behind(marks):
+    gate = SentenceGate(set())
+    assert gate.feed(f"Осолд хамаарна {marks}. Утас, хаяг бий.") + gate.flush() == "Осолд хамаарна. Утас, хаяг бий."
+    assert gate.cited == [3, 8]
+
+
 def test_slow_model_is_replaced_before_any_text():
     fake = FakeGemini(["За."])
 
