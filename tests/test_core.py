@@ -273,6 +273,20 @@ def test_older_voices_read_aloud_when_the_first_two_are_out_of_quota():
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
+def test_customer_can_cut_in_but_the_speaker_cannot():
+    """While an answer is read aloud, its own echo must not count as the customer talking."""
+    script = """
+      const { Interruption } = require("./app/static/ear.js");
+      const run = voice => { const cut = Interruption(0.1); for (let t = 0; t < 20000; t += 40) {
+        const out = t < 800 ? 0.05 : 0.05 + 0.1 * Math.abs(Math.sin(t / 700));
+        if (cut.hear(out * 0.4 + (t > 9000 ? voice : 0), out, t)) return t; } return 0; };
+      console.log(JSON.stringify([run(0), run(0.02), run(0.25)]));"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT, check=True, timeout=30)
+    echo, behind, customer = json.loads(done.stdout)
+    assert echo == 0 and behind == 0 and 9000 < customer < 9800
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
 def test_people_behind_the_customer_do_not_keep_the_microphone_open():
     """Three seconds of the customer, then only quieter voices; the wait must end and those voices be turned down."""
     script = """

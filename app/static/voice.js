@@ -1,7 +1,8 @@
-// Hands-free conversation: listen -> transcribe -> answer -> speak -> listen again.
-// Uses ask(text, voice) and lastSpeech() from app.js, Ear and onlySpeaker from ear.js.
+// Hands-free conversation on its own screen: listen -> transcribe -> answer -> speak -> listen again.
+// The customer can cut in while an answer is being read.
+// Uses ask(text, voice) and lastSpeech() from app.js, Ear, Interruption and onlySpeaker from ear.js.
 const Voice = (() => {
-  const SILENCE = 1400, WAIT = 15000, MAX = 30000; // milliseconds
+  const SILENCE = 1400, WAIT = 60000, MAX = 30000; // milliseconds
   const MIC_ERRORS = {
     NotAllowedError: "Микрофон хаалттай байна. Хаягийн мөрний зүүн талын дүрс дээр дарж Microphone-ийг Allow болгоод хуудсаа дахин ачаална уу. Болохгүй бол Windows-ийн Settings › Privacy & security › Microphone-ийг асаана уу.",
     NotFoundError: "Микрофон олдсонгүй. Чихэвч эсвэл микрофоноо залгаад дахин дарна уу.",
@@ -10,14 +11,27 @@ const Voice = (() => {
   const UNREAD = "Хариултыг дуугаар уншиж чадсангүй. Дуу гаргах үнэгүй эрх түр дууссан байж магадгүй. Хариултаа дэлгэцээс уншаад, үргэлжлүүлэн ярьж болно.";
   const el = id => document.getElementById(id);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  let ctx, mic, meter, on = false, turn = 0, stopPlaying = null, sendNow = false;
+  let ctx, mic, meter, player, awake, on = false, muted = false, turn = 0, stopPlaying = null, sendNow = false, loudness = 0;
 
-  const show = (state, text) => { el("voice").dataset.state = state; el("vtext").textContent = text; el("vskip").hidden = state !== "speak"; el("vsend").hidden = state !== "listen"; };
+  function show(state, text) {
+    if (muted && state === "listen") { state = "mute"; text = "Микрофон хаалттай байна"; }
+    el("voice").dataset.state = state; el("vtext").textContent = text; move(0);
+    el("vact").hidden = state !== "listen" && state !== "speak"; el("vact").textContent = state === "speak" ? "Таслах" : "Асуух";
+  }
+  const move = v => el("voice").style.setProperty("--v", Math.min(1, v * 5).toFixed(2)); // the ball follows the voice
+  const act = () => { if (stopPlaying) stopPlaying(); else sendNow = true; };
 
-  function level() {
-    const data = new Float32Array(meter.fftSize);
-    meter.getFloatTimeDomainData(data);
+  function level(of = meter) {
+    const data = new Float32Array(of.fftSize);
+    of.getFloatTimeDomainData(data);
     return Math.sqrt(data.reduce((sum, x) => sum + x * x, 0) / data.length);
+  }
+
+  function record() {
+    const rec = new MediaRecorder(mic), parts = [], ended = new Promise(r => rec.onstop = r);
+    rec.ondataavailable = e => parts.push(e.data);
+    rec.start();
+    return { stop: async () => { if (rec.state !== "inactive") rec.stop(); await ended; return new Blob(parts, { type: rec.mimeType }); } };
   }
 
   // Writes the words on screen while they are being said, using the browser's own recogniser.
@@ -44,25 +58,32 @@ const Voice = (() => {
   }
 
   // Records until the speaker pauses. Returns null when nobody spoke.
-  async function listen(mine) {
+  // `cutIn`: a recording that began when the customer started talking over the answer.
+  async function listen(mine, cutIn) {
     show("listen", "Сонсож байна… ярина уу");
-    const rec = new MediaRecorder(mic), parts = [], ended = new Promise(r => rec.onstop = r);
-    rec.ondataavailable = e => parts.push(e.data);
-    rec.start();
+    const rec = cutIn?.rec || record();
     const quiet = captions();
-    const begin = performance.now(), ear = Ear(begin);
+    const ear = Ear(performance.now());
+    let begin = performance.now(), started = begin, wasMuted = muted;
+    if (cutIn) ear.spoken = cutIn.spoken;
     sendNow = false;
     while (on && mine === turn) {
       await sleep(40);
       const now = performance.now(), v = level();
-      el("vdot").style.transform = `scale(${1 + Math.min(v * 12, 1)})`;
+      move(v);
+      if (wasMuted !== muted) { wasMuted = muted; show("listen", "Сонсож байна… ярина уу"); }
       ear.hear(v, now);
-      if (ear.spoken > MIN_SPEECH && (sendNow || now - ear.last > SILENCE)) break;
-      if (ear.spoken <= MIN_SPEECH && now - begin > WAIT) break;
-      if (now - begin > MAX) break;
+      const talking = ear.spoken > MIN_SPEECH;
+      if (!talking && muted) { begin = now; continue; } // a closed microphone may stay closed
+      if (talking && (sendNow || now - ear.last > SILENCE)) break;
+      if (!talking) { sendNow = false; if (now - begin > WAIT) break; started = now; }
+      if (talking && now - started > MAX) break;
     }
-    quiet(); rec.stop(); await ended;
-    return on && mine === turn && ear.spoken > MIN_SPEECH ? new Blob(parts, { type: rec.mimeType }) : null;
+    quiet();
+    const clip = await rec.stop();
+    if (!on || mine !== turn || ear.spoken <= MIN_SPEECH) return null;
+    loudness = ear.loudness();
+    return clip;
   }
 
   // Browsers record in different formats, so everything is sent as 16 kHz mono WAV.
@@ -85,10 +106,21 @@ const Voice = (() => {
     return res;
   }
 
-  // Plays 24 kHz PCM while it is still arriving.
+  // Plays 24 kHz PCM while it is still arriving. Returns the recording when the customer cuts in.
   async function speak(mine) {
-    const stop = new AbortController(), sources = new Set();
-    let skipped = false;
+    const stop = new AbortController(), sources = new Set(), cut = Interruption(loudness);
+    let skipped = false, rec = null, cutIn = null, playing = true;
+    async function watch() {
+      while (playing && !skipped && on && mine === turn) {
+        await sleep(40);
+        const out = level(player);
+        move(out);
+        const cutting = cut.hear(level(), out, performance.now());
+        if (cut.spoken && !rec) rec = record(); // from the first sound, so the first word is not lost
+        else if (!cut.spoken && rec) { rec.stop(); rec = null; }
+        if (cutting) { cutIn = { rec, spoken: cut.spoken }; rec = null; stopPlaying?.(); }
+      }
+    }
     stopPlaying = () => { skipped = true; stop.abort(); sources.forEach(s => s.stop()); };
     try {
       const res = await check(await fetch("/api/speak", { method: "POST", signal: stop.signal,
@@ -103,34 +135,38 @@ const Voice = (() => {
         if (!n) continue;
         const pcm = new DataView(bytes.buffer), buf = ctx.createBuffer(1, n, 24000), out = buf.getChannelData(0);
         for (let i = 0; i < n; i++) out[i] = pcm.getInt16(i * 2, true) / 32768;
-        const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
-        if (!at) show("speak", "Хариулж байна…");
+        const src = ctx.createBufferSource(); src.buffer = buf; src.connect(player);
+        if (!at) { show("speak", "Хариулж байна… дундуур нь ярьж болно"); watch(); }
         at = Math.max(at, ctx.currentTime + 0.08); src.start(at); at += buf.duration;
         sources.add(src); src.onended = () => sources.delete(src);
       }
       while (sources.size && !skipped && on && mine === turn) await sleep(60);
     } catch (e) { if (!skipped) throw e; }
-    finally { stopPlaying = null; }
+    finally { stopPlaying = null; playing = false; rec?.stop(); }
+    return cutIn;
   }
 
   async function loop() {
     const mine = ++turn;
+    let cutIn = null;
     try {
       while (on && mine === turn) {
-        const clip = await listen(mine);
+        const clip = await listen(mine, cutIn);
+        cutIn = null;
         if (!on || mine !== turn) return;
         if (!clip) return stop("Дуу сонсогдсонгүй. Дахин ярих бол «Ярих» товчийг дарна уу.");
         show("think", "Ойлгож байна…");
         const { text } = await (await check(await fetch("/api/transcribe", { method: "POST", body: await wav(clip) }))).json();
         if (!on || mine !== turn) return;
         if (!text) { show("think", "Сайн сонсогдсонгүй, дахин хэлнэ үү."); await sleep(1200); continue; }
-        el("vlive").textContent = ""; // the question now stands in the chat
+        el("vlive").textContent = text; el("vsaid").textContent = "";
         show("think", "Хариулт бэлдэж байна…");
         if (!await ask(text, true)) return stop();
         if (!on || mine !== turn) return;
-        try { await speak(mine); notice(""); }
+        el("vsaid").textContent = lastSpeech()?.text || "";
+        try { cutIn = await speak(mine); notice(""); }
         catch { if (mine === turn) notice(UNREAD); } // the written answer is on the page, so the conversation goes on
-        await sleep(200); // let the speaker fall silent before listening
+        if (!cutIn) await sleep(200); // let the speaker fall silent before listening
       }
     } catch (e) { if (mine === turn) stop(e.message || "Дуут яриа тасарлаа. Дахин оролдоно уу."); }
   }
@@ -140,22 +176,39 @@ const Voice = (() => {
       ctx = new AudioContext(); // must be created by the click, otherwise browsers block sound
       mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: true, channelCount: 1 } });
     } catch (e) { ctx?.close(); return notice(MIC_ERRORS[e.name] || `Микрофон нээгдсэнгүй (${e.name}).`); }
+    player = ctx.createAnalyser(); player.fftSize = 1024; player.connect(ctx.destination);
     meter = ctx.createAnalyser(); meter.fftSize = 1024; ctx.createMediaStreamSource(mic).connect(meter);
-    on = true; notice(""); el("voice").hidden = false; el("mic").hidden = true; loop();
+    on = true; loudness = 0; mute(false); notice(""); el("vsaid").textContent = ""; screen(true);
+    navigator.wakeLock?.request("screen").then(lock => { if (on) awake = lock; else lock.release(); }, () => {}); // keeps a phone from going dark
+    loop();
   }
 
   function stop(message = "") {
     if (!on) return;
     on = false; turn++; stopPlaying?.(); mic.getTracks().forEach(t => t.stop()); ctx.close();
-    el("voice").hidden = true; el("mic").hidden = false; notice(message);
+    awake?.release(); awake = null; screen(false); notice(message);
   }
 
-  const notice = text => { el("vnote").textContent = text; el("vnote").hidden = !text; };
+  function screen(open) {
+    el("voice").hidden = !open;
+    el("page").inert = el("side").inert = open;
+    (open ? el("vstop") : el("mic")).focus({ preventScroll: true });
+  }
+  function mute(off) {
+    muted = off;
+    mic.getAudioTracks().forEach(t => t.enabled = !off);
+    const label = off ? "Микрофон нээх" : "Микрофон хаах";
+    el("vmute").setAttribute("aria-pressed", off); el("vmute").setAttribute("aria-label", label); el("vmute").title = label;
+  }
+  // Shown on the talking screen, and under the chat once that screen is closed.
+  const notice = text => ["vnote", "vwarn"].forEach(id => { el(id).textContent = text; el(id).hidden = !text; });
 
   async function init() {
     const health = await (await fetch("/api/health")).json();
     if (!health.voice || !navigator.mediaDevices || !window.MediaRecorder) return;
-    el("mic").hidden = false; el("mic").onclick = start; el("vstop").onclick = () => stop(); el("vskip").onclick = () => stopPlaying?.(); el("vsend").onclick = () => { sendNow = true; };
+    el("mic").hidden = false; el("mic").onclick = start; el("vstop").onclick = () => stop();
+    el("vact").onclick = el("orb").onclick = act; el("vmute").onclick = () => mute(!muted);
+    el("voice").onkeydown = e => { if (e.key === "Escape") stop(); };
   }
   init().catch(() => {});
   return { stop };
