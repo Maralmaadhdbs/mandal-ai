@@ -191,9 +191,9 @@ def service_with(fake):
     return ChatService(INDEX, Gemini("k", ["one", "two"], transport=httpx.MockTransport(fake)))
 
 
-def ask(service, question, session_id=None):
+def ask(service, question, session_id=None, voice=False):
     async def run():
-        return [e async for e in service.ask(session_id, question)]
+        return [e async for e in service.ask(session_id, question, voice)]
     return asyncio.run(run())
 
 
@@ -435,6 +435,17 @@ def test_reopened_chat_continues_but_its_figures_are_not_evidence():
     sent = fake.calls[0][1]["contents"]
     assert [c["role"] for c in sent] == ["user", "model", "user"] and "Гэнэтийн ослын" in sent[-1]["parts"][0]["text"]
     assert events[-1]["meta"]["blocked"] == [33000] and events[0]["session_id"] != "forgotten"
+
+
+def test_spoken_answer_starts_before_it_is_complete_and_nothing_is_lost_or_repeated():
+    first, second = "Мал мөргөсөн бол таны автомашины даатгалд хамаарна аа.", "Зургийг нь аваарай. Дараа нь залгаарай."
+    events = ask(service_with(FakeGemini([first + " ", "Зургийг нь ", "аваарай. Дараа нь залгаарай."])), "Мал мөргөлөө", voice=True)
+    kinds = [e["type"] for e in events]
+    assert kinds.index("speech") < kinds.index("done") and kinds.count("speech") == 1
+    assert [events[kinds.index("speech")]["speech"]["text"], events[-1]["rest"]["text"]] == [first, second]
+    assert events[-1]["speech"]["text"] == f"{first} {second}"
+    short = ask(service_with(FakeGemini(["За."])), "Баярлалаа", voice=True)
+    assert "speech" not in [e["type"] for e in short] and short[-1]["rest"]["text"] == "За."
 
 
 def test_voice_question_asks_for_a_spoken_answer_and_is_cached_apart():

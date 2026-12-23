@@ -26,7 +26,7 @@ from .chat import ChatService  # noqa: E402  (reads the environment)
 from .gemini import ModelError  # noqa: E402
 
 STATIC = Path(__file__).parent / "static"
-PER_MINUTE = 30  # requests from one address; an office shares one, and a spoken turn takes three
+PER_MINUTE = 45  # requests from one address; an office shares one, and a spoken turn takes up to seven
 PER_DAY = 400
 MAX_JSON = 1_000_000  # bytes, more than eight long past turns
 MAX_CHAT = 300_000  # bytes of one saved chat

@@ -19,6 +19,7 @@ log = logging.getLogger("mandal")
 K = 9
 MAX_TURNS = 8
 MAX_SPOKEN = 1500
+OPENING = 40  # letters after which a spoken answer can begin while the rest is still being written
 MAX_SESSIONS = 2000
 CACHE_TTL = 3600
 
@@ -189,7 +190,7 @@ class ChatService:
 
         key = re.sub(r"[\s?!.]+", " ", question.lower()).strip() + ("|voice" if voice else "")
         cached = self.cache.get(key) if not session.turns else None
-        answer, sources, first = "", [], None
+        answer, sources, first, opening = "", [], None, ""
 
         if cached and time.time() - cached[0] < CACHE_TTL:
             _, answer, sources = cached
@@ -206,6 +207,9 @@ class ChatService:
                         first = first or time.perf_counter()
                         answer += event["text"]
                         yield event
+                        if voice and not opening and len(answer.strip()) >= OPENING:  # whole, checked sentences
+                            opening = answer
+                            yield {"type": "speech", "speech": self.speech(opening)}
                     elif event["type"] == "reset":
                         answer = ""
                         yield event
@@ -226,7 +230,11 @@ class ChatService:
         meta["first_text_ms"] = round(((first or time.perf_counter()) - started) * 1000)
         meta["total_ms"] = round((time.perf_counter() - started) * 1000)
         log.info("answered %s", {k: v for k, v in meta.items()})  # no customer text in logs
-        yield {"type": "done", "sources": sources, "meta": meta, **({"speech": self.speech(answer)} if voice else {})}
+        done = {"type": "done", "sources": sources, "meta": meta}
+        if voice:  # `rest` is what remains to be read; after a restart by another model that is the whole new answer
+            done["speech"] = self.speech(answer)
+            done["rest"] = self.speech(answer.removeprefix(opening))
+        yield done
 
     def vocabulary(self) -> list[str]:
         """Words the speech recogniser should expect: spoken forms, then the most frequent words of the documents."""

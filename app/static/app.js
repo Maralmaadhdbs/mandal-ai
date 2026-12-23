@@ -210,7 +210,7 @@ function draw(t) {
   down();
 }
 
-async function ask(text, voice = false) { // true when an answer arrived
+async function ask(text, voice = false, say = null) { // true when an answer arrived; `say` gets each part to read aloud
   text = text.trim(); const own = chat;
   if (!text || pending(own)) return false;
   // Sent every time; the server uses it only when it no longer remembers the session.
@@ -233,8 +233,9 @@ async function ask(text, voice = false) { // true when an answer arrived
         if (e.type === "session") own.session = e.session_id;
         else if (e.type === "text") { t.a += e.text; draw(t); }
         else if (e.type === "reset") { t.a = ""; draw(t); }
+        else if (e.type === "speech") say?.(e.speech);
         else if (e.type === "error") t.error = e.text;
-        else if (e.type === "done") { t.done = true; t.sources = e.sources; speech = e.speech; }
+        else if (e.type === "done") { t.done = true; t.sources = e.sources; speech = e.speech; if (e.rest?.text) say?.(e.rest); }
       }
     }
     if (!t.done && !t.error) throw 0;

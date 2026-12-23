@@ -2,7 +2,7 @@
 // The customer can cut in while an answer is being read.
 // Uses ask(text, voice) and lastSpeech() from app.js, Ear, Interruption and onlySpeaker from ear.js.
 const Voice = (() => {
-  const SILENCE = 1400, EARLY = 650, WAIT = 60000, MAX = 30000; // milliseconds
+  const SILENCE = 1400, EARLY = 450, WAIT = 60000, MAX = 30000; // milliseconds
   const MIC_ERRORS = {
     NotAllowedError: "Микрофон хаалттай байна. Хаягийн мөрний зүүн талын дүрс дээр дарж Microphone-ийг Allow болгоод хуудсаа дахин ачаална уу. Болохгүй бол Windows-ийн Settings › Privacy & security › Microphone-ийг асаана уу.",
     NotFoundError: "Микрофон олдсонгүй. Чихэвч эсвэл микрофоноо залгаад дахин дарна уу.",
@@ -57,7 +57,7 @@ const Voice = (() => {
       const talking = ear.spoken > MIN_SPEECH;
       if (!talking && muted) { begin = now; continue; } // a closed microphone may stay closed
       if (early && early.last !== ear.last) early = null;
-      if (talking && !early && tries < 2 && now - ear.last > EARLY) {
+      if (talking && !early && tries < 3 && now - ear.last > EARLY) {
         tries++; early = { last: ear.last, text: rec.soFar().then(hear) };
         early.text.catch(() => {}); // the whole recording is tried instead
       }
@@ -92,9 +92,25 @@ const Voice = (() => {
     return res;
   }
 
+  // The parts of one answer. Each is requested as soon as its text is there, so the next is ready when one ends.
+  function speeches() {
+    const stop = new AbortController(), list = [];
+    let ended = false, wake = () => {};
+    return {
+      stop,
+      say(part) {
+        const sound = fetch("/api/speak", { method: "POST", signal: stop.signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(part) }).then(check);
+        sound.catch(() => {}); // reported when its turn comes
+        list.push(sound); wake();
+      },
+      end() { ended = true; wake(); },
+      async get(i) { while (list.length <= i && !ended) await new Promise(r => wake = r); return list[i]; },
+    };
+  }
+
   // Plays 24 kHz PCM while it is still arriving. Returns the recording when the customer cuts in.
-  async function speak(mine) {
-    const stop = new AbortController(), sources = new Set(), cut = Interruption(loudness);
+  async function speak(mine, parts) {
+    const { stop } = parts, sources = new Set(), cut = Interruption(loudness);
     let skipped = false, rec = null, cutIn = null, playing = true;
     async function watch() {
       while (playing && !skipped && on && mine === turn) {
@@ -109,13 +125,16 @@ const Voice = (() => {
     }
     stopPlaying = () => { skipped = true; stop.abort(); sources.forEach(s => s.stop()); };
     try {
-      const res = await check(await fetch("/api/speak", { method: "POST", signal: stop.signal,
-        headers: { "Content-Type": "application/json" }, body: JSON.stringify(lastSpeech()) }));
-      const reader = res.body.getReader();
-      let at = 0, rest = new Uint8Array(0);
-      for (;;) {
+      let at = 0, rest = new Uint8Array(0), reader = null;
+      for (let part = 0; on && mine === turn;) {
+        if (!reader) {
+          const res = await parts.get(part++);
+          if (!res) break; // that was the last part
+          reader = res.body.getReader(); rest = new Uint8Array(0);
+        }
         const { done, value } = await reader.read();
-        if (done || !on || mine !== turn) break;
+        if (done) { reader = null; continue; }
+        if (!on || mine !== turn) break;
         const bytes = new Uint8Array(rest.length + value.length); bytes.set(rest); bytes.set(value, rest.length);
         const n = bytes.length >> 1; rest = bytes.slice(n * 2); // a chunk can end in the middle of a sample
         if (!n) continue;
@@ -146,10 +165,14 @@ const Voice = (() => {
         if (!on || mine !== turn) return;
         if (!text) { show("think", "Сайн сонсогдсонгүй, дахин хэлнэ үү."); await sleep(1200); continue; }
         show("think", "Хариулт бэлдэж байна…");
-        if (!await ask(text, true)) return stop();
+        const parts = speeches(), spoken = speak(mine, parts);
+        spoken.catch(() => {}); // handled below, once the answer is complete
+        const answered = await ask(text, true, parts.say);
+        parts.end();
+        if (!answered) { parts.stop.abort(); return mine === turn ? stop() : undefined; }
         if (!on || mine !== turn) return;
         // Like a phone call, the screen shows no words; question and answer are in the chat afterwards.
-        try { cutIn = await speak(mine); notice(""); el("vsaid").textContent = ""; }
+        try { cutIn = await spoken; notice(""); el("vsaid").textContent = ""; }
         catch { if (mine === turn) { notice(UNREAD); el("vsaid").textContent = lastSpeech()?.text || ""; } } // the written answer is on the page, so the conversation goes on
         if (!cutIn) await sleep(200); // let the speaker fall silent before listening
       }
