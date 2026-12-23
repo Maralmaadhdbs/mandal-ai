@@ -16,6 +16,7 @@
   <button id="new" type="button"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Шинэ чат</button>
   <h2><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>Сүүлийн чат</h2>
   <nav id="list"></nav>
+  <button id="who" type="button" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c0-4 3.500-6.500 8-6.500s8 2.500 8 6.500"/></svg><span></span></button>
 </aside>
 <div id="shade" hidden></div>
 <div id="page">
@@ -45,8 +46,21 @@
   <p>Ажлын даалгаварт зориулсан туршилтын хувилбар бөгөөд Мандал Даатгалын албан ёсны суваг биш.</p>
   <p>Хариулт нь mandal.mn-д нийтэлсэн мэдээлэлд үндэслэнэ. Эцсийн нөхцөлийг таны гэрээ тодорхойлно. Лавлах: 7575-2000.</p>
   <p>Асуулт, дуу хоолой Google-ийн үнэгүй AI үйлчилгээгээр дамждаг. Регистр, утас, эрүүл мэндийн мэдээллээ бүү оруулаарай.</p>
-  <p>Чатууд зөвхөн энэ хөтөчид хадгалагдана. Нэг компьютер хэрэглэдэг хүн харж чадна.</p>
+  <p id="where"></p>
   <div><button id="clear" type="button" hidden>Бүх чатыг устгах</button><button id="close" type="button" autofocus>Хаах</button></div>
+</dialog>
+<dialog id="account" aria-labelledby="acc-title">
+  <form id="acc-form">
+    <h2 id="acc-title"></h2>
+    <p id="acc-text"></p>
+    <label>Нэр<input id="acc-name" autocomplete="username" maxlength="40" minlength="3" autocapitalize="none" spellcheck="false"></label>
+    <label>Нууц үг<input id="acc-pass" type="password" maxlength="200" required></label>
+    <p id="acc-hint">Дор хаяж 8 тэмдэгт. Өөр сайтын нууц үгээ бүү ашиглаарай.</p>
+    <label class="tick"><input id="acc-move" type="checkbox" checked><span>Энэ хөтөч дээрх <b id="acc-count"></b> чатыг бүртгэлдээ шилжүүлэх</span></label>
+    <p id="acc-err" role="alert"></p>
+    <button id="acc-go"></button>
+    <div><button id="acc-switch" type="button"></button><button id="acc-close" type="button">Хаах</button></div>
+  </form>
 </dialog>
 <div id="toast" role="status" hidden><span></span><button type="button">Буцаах</button></div>
 <script src="/static/app.js"></script>

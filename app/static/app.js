@@ -1,4 +1,4 @@
-// Chat page. Conversations are kept in this browser only (localStorage).
+// Chat page. A guest's conversations stay in this browser (localStorage), a signed-in customer's in the account.
 const $ = id => document.getElementById(id), log = $("log"), q = $("q");
 const STORE = "mandal.chats", MAX_CHATS = 50;
 const URGENT = "Осол болчихлоо, одоо яах вэ?";
@@ -42,21 +42,33 @@ function render(md) { // small Markdown subset; everything is escaped first
 }
 
 // --- saved chats ------------------------------------------------------------
-const fresh = () => ({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: "", at: Date.now(), session: null, turns: [] });
+let account = null; // the name of the signed-in customer
+const owner = () => account || "";
+const fresh = () => ({ owner: owner(), id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: "", at: Date.now(), session: null, turns: [] });
 let chats = read(), chat = fresh();
 
-function read() {
+async function api(path, body, method = "POST") {
+  const r = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+  const reply = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(reply.error || "Серверт холбогдож чадсангүй. Дахин оролдоно уу."), { status: r.status });
+  return reply;
+}
+function read() { return account ? chats : stored(); }
+function stored() {
   try { const v = JSON.parse(localStorage.getItem(STORE)); return Array.isArray(v) ? v.filter(c => c && c.id && Array.isArray(c.turns)) : []; }
   catch { return []; }
 }
-function write(next) {
+const plain = c => ({ id: c.id, title: c.title, at: c.at, session: c.session, turns: c.turns.filter(t => t.done).map(({ q, a, sources, done }) => ({ q, a, sources, done })) });
+const upload = c => api("/api/chats", plain(c), "PUT").catch(e => { e.status === 401 ? signedOut(e.message) : say("Чат бүртгэлд хадгалагдсангүй. Интернэтээ шалгана уу."); });
+function write(next, changed = []) {
   chats = next.sort((a, b) => b.at - a.at).slice(0, MAX_CHATS);
-  const plain = chats.map(c => ({ ...c, turns: c.turns.filter(t => t.done).map(({ q, a, sources, done }) => ({ q, a, sources, done })) }));
-  try { localStorage.setItem(STORE, JSON.stringify(plain)); } catch { /* storage is full or switched off: the open chat still works */ }
+  if (account) { changed.forEach(upload); drawList(); return; }
+  try { localStorage.setItem(STORE, JSON.stringify(chats.map(plain))); } catch { /* storage is full or switched off: the open chat still works */ }
   drawList();
 }
 // Other tabs may have saved in the meantime, so only this chat is replaced.
-const save = c => write([c, ...read().filter(x => x.id !== c.id)]);
+// An answer that arrives after signing in or out belongs to the person who asked.
+const save = c => { if ((c.owner || "") === owner()) write([c, ...read().filter(x => x.id !== c.id)], [c]); };
 
 function when(at) {
   const midnight = new Date().setHours(0, 0, 0, 0), d = new Date(at), two = n => String(n).padStart(2, "0");
@@ -85,12 +97,67 @@ const deleted = new Set(); // an answer still arriving must not bring a deleted 
 function remove(gone) {
   const ids = new Set(gone.map(c => c.id)); ids.forEach(id => deleted.add(id));
   write(read().filter(c => !ids.has(c.id)));
+  if (account) ids.forEach(id => api(`/api/chats/${id}`, null, "DELETE").catch(e => say(e.message)));
   if (ids.has(chat.id)) open(fresh());
   const t = $("toast"); t.hidden = false; clearTimeout(undo);
-  t.firstElementChild.textContent = gone.length > 1 ? "Бүх чат устлаа." : "Чат устлаа.";
-  t.lastElementChild.onclick = () => { t.hidden = true; ids.forEach(id => deleted.delete(id)); write([...gone, ...read()]); };
+  t.firstElementChild.textContent = gone.length > 1 ? "Бүх чат устлаа." : "Чат устлаа."; t.lastElementChild.hidden = false;
+  t.lastElementChild.onclick = () => { t.hidden = true; ids.forEach(id => deleted.delete(id)); write([...gone, ...read()], gone); };
   undo = setTimeout(() => t.hidden = true, 7000);
 }
+
+function say(text) {
+  const t = $("toast"); t.hidden = false; t.firstElementChild.textContent = text; t.lastElementChild.hidden = true;
+  clearTimeout(undo); undo = setTimeout(() => t.hidden = true, 6000);
+}
+
+// --- account --------------------------------------------------------------------
+let joining = false;
+function showAccount(available = true) {
+  $("who").hidden = !available; $("who").lastElementChild.textContent = account || "Нэвтрэх / Бүртгүүлэх";
+  $("where").textContent = account ? "Чатууд таны бүртгэлд хадгалагдаж байна. Өөр төхөөрөмжөөс нэвтрэхэд харагдана." : "Нэвтрээгүй үед чатууд зөвхөн энэ хөтөчид хадгалагдана. Нэг компьютер хэрэглэдэг хүн харж чадна.";
+}
+function become(name, saved) {
+  account = name; chats = name ? saved : stored(); $("toast").hidden = true;
+  try { name ? localStorage.setItem("mandal.signed", "1") : localStorage.removeItem("mandal.signed"); } catch { /* not essential */ }
+  showAccount(); open(fresh());
+}
+function signedOut(message) { if (account) { become(null); say(message); } }
+function accountForm(join) {
+  joining = join; const guest = account ? 0 : stored().length;
+  $("acc-title").textContent = account ? account : join ? "Бүртгэл үүсгэх" : "Нэвтрэх";
+  $("acc-text").textContent = account ? "Бүртгэлээ устгах бол нууц үгээ оруулна уу. Бүх чат хамт устаж, сэргээх боломжгүй."
+    : join ? "Чат тань зөвхөн танд харагдана. Нууц үгээ мартвал сэргээх боломжгүй тул сайн хадгалаарай." : "Нэвтэрснээр өөрийн чатуудыг утас, компьютер дээрээ харна.";
+  $("acc-name").parentElement.hidden = !!account; $("acc-name").required = !account; if (account) $("acc-name").value = account;
+  $("acc-pass").value = ""; $("acc-pass").autocomplete = join ? "new-password" : "current-password"; $("acc-pass").minLength = join ? 8 : 1;
+  $("acc-hint").hidden = !join || !!account;
+  $("acc-move").parentElement.hidden = !join || !guest; $("acc-count").textContent = guest;
+  $("acc-go").textContent = account ? "Бүртгэл устгах" : join ? "Бүртгүүлэх" : "Нэвтрэх"; $("acc-go").classList.toggle("bad", !!account);
+  $("acc-switch").textContent = account ? "Гарах" : join ? "Бүртгэлтэй юу? Нэвтрэх" : "Бүртгэл үүсгэх";
+  $("acc-err").textContent = "";
+}
+$("who").onclick = () => { menu(false); accountForm(false); $("acc-name").value = ""; $("account").showModal(); (account ? $("acc-switch") : $("acc-name")).focus(); };
+$("acc-close").onclick = () => $("account").close();
+$("acc-switch").onclick = async () => {
+  if (!account) { accountForm(!joining); $("acc-name").focus(); return; }
+  try { await api("/api/logout", {}); $("account").close(); become(null); } catch (e) { $("acc-err").textContent = e.message; }
+};
+$("acc-form").onsubmit = async e => {
+  e.preventDefault(); const go = $("acc-go"); if (go.disabled) return;
+  go.disabled = true; $("acc-err").textContent = "";
+  try {
+    const me = { name: $("acc-name").value, password: $("acc-pass").value };
+    if (account) { await api("/api/erase", me); $("account").close(); become(null); say("Бүртгэл болон бүх чат устлаа."); return; }
+    const move = joining && $("acc-move").checked ? stored() : [];
+    const { name } = await api(joining ? "/api/register" : "/api/login", me);
+    // Chats leave this browser only after the account has them.
+    const moved = await Promise.allSettled(move.map(c => api("/api/chats", plain(c), "PUT")));
+    const left = move.filter((_, i) => moved[i].status === "rejected").map(c => c.id);
+    if (move.length) try { localStorage.setItem(STORE, JSON.stringify(stored().filter(c => left.includes(c.id)))); } catch { /* they stay here too */ }
+    const saved = await (await fetch("/api/me")).json();
+    $("account").close(); become(name, saved.chats || []);
+    say(left.length ? "Нэвтэрлээ. Зарим чат шилжсэнгүй, энэ хөтөчид үлдлээ." : `Сайн байна уу, ${name}!`);
+  } catch (x) { $("acc-err").textContent = x.message; } finally { go.disabled = false; $("acc-pass").value = ""; }
+};
 
 // --- conversation -------------------------------------------------------------
 let speech = null; // the last spoken answer, signed by the server
@@ -193,6 +260,13 @@ $("clear").onclick = () => { $("about").close(); if (pending(chat)) { deleted.ad
 $("f").onsubmit = e => { e.preventDefault(); if (pending(chat)) return; const t = q.value; q.value = ""; q.style.height = ""; ask(t); };
 q.onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("f").requestSubmit(); } };
 q.oninput = () => { q.style.height = "auto"; q.style.height = q.scrollHeight + "px"; };
-window.onstorage = e => { if (e.key === STORE) { chats = read().map(c => c.id === chat.id ? chat : c); drawList(); } };
+window.onstorage = e => { if (e.key === STORE && !account) { chats = read().map(c => c.id === chat.id ? chat : c); drawList(); } };
 let before = null; try { if (localStorage.getItem("mandal.folded")) fold(true); before = sessionStorage.getItem("open"); } catch { /* not essential */ }
+let signed = false; try { signed = !!localStorage.getItem("mandal.signed"); } catch { /* not essential */ }
+if (signed) chats = []; // the chats of a guest are not shown while the account is loading
 open(chats.find(c => c.id === before) || chat);
+fetch("/api/me").then(r => r.json()).then(me => {
+  if (!me.name) { if (signed) become(null); showAccount(me.available); return; }
+  const untouched = chat; become(me.name, me.chats);
+  if (untouched.turns.length) { untouched.owner = account; open(untouched); } else open(chats.find(c => c.id === before) || chat);
+}).catch(() => { if (signed) become(null); showAccount(false); });

@@ -178,6 +178,8 @@ class ChatService:
             session.turns = [Turn(q, a, restored=True) for q, a in history]
             session.products = next((p for q, _ in reversed(history) if (p := detect_products(q))), set())
         yield {"type": "session", "session_id": session_id}
+        if voice and self.model and self.model.live:
+            self.model.live.warm()
 
         products, carried = plan_search(question, session.products)
         context = session.turns[-1].question if session.turns and (carried or len(question) < 40) else ""

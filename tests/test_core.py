@@ -8,9 +8,11 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from app.accounts import AccountError, Accounts
 from app.chat import ChatService
 from app.gemini import Gemini
 from app.guard import NOTICE, SentenceGate, customer_numbers, digits, evidence_numbers, unsupported
+from app.reader import aloud
 from app.retrieval import Index, detect_products, fold
 from evals.run_retrieval import evaluate
 
@@ -520,3 +522,78 @@ def test_http_voice(monkeypatch):
         reply = http.post("/api/chat", json={"message": "Сайн уу", "voice": True}).text
         speech = json.loads(reply.strip().split("\n\n")[-1][5:])["speech"]
         assert http.post("/api/speak", json=speech).content == b"\x00\x01\x02"
+
+
+@pytest.mark.parametrize("written,said", [
+    ("3,000,000 төгрөг", "3 сая төгрөг"), ("1,500,000₮", "1 сая 500 мянган төгрөг"), ("45000 төгрөг", "45 мянган төгрөг"),
+    ("7575-2000", "75 75, 20 00"), ("80%", "80 хувь"), ("210 ам.доллар, 2026 онд 1,234 хүн", "210 ам.доллар, 2026 онд 1,234 хүн"),
+])
+def test_large_amounts_are_read_the_way_people_say_them(written, said):
+    assert aloud(written) == said
+
+
+# --- accounts ------------------------------------------------------------------
+@pytest.fixture
+def people(tmp_path, monkeypatch):
+    from app import main
+    main.recent.clear(), main.joined.clear()
+    monkeypatch.setattr(main, "PER_MINUTE", 1000)
+    with TestClient(main.app) as first, TestClient(main.app) as second:
+        main.app.state.accounts = Accounts(file=tmp_path / "a.db")
+        yield first, second
+
+
+def saved(n=1, at=1.0):
+    return {"id": f"chat{n:04}", "title": "Машин", "at": at, "session": None, "owner": "x", "turns": [{"q": "Асуулт", "a": "Хариулт", "sources": [], "done": True}]}
+
+
+def test_each_person_sees_only_their_own_chats(people):
+    bat, dorj = people
+    assert bat.get("/api/me").json() == {"available": True, "name": None, "chats": []}
+    assert bat.put("/api/chats", json=saved()).status_code == 401
+    assert bat.post("/api/register", json={"name": "Бат", "password": "nuuts-ug-1"}).json() == {"name": "Бат"}
+    assert dorj.post("/api/register", json={"name": "Дорж", "password": "nuuts-ug-2"}).status_code == 200
+    assert bat.put("/api/chats", json=saved()).status_code == 200
+    assert [c["title"] for c in bat.get("/api/me").json()["chats"]] == ["Машин"] and dorj.get("/api/me").json()["chats"] == []
+    dorj.delete("/api/chats/chat0001")  # someone else's chat stays, also when its id is known
+    dorj.put("/api/chats", json={**saved(), "title": "Миний"})
+    assert bat.get("/api/me").json()["chats"][0]["title"] == "Машин"
+    bat.post("/api/logout", json={})
+    assert bat.get("/api/me").json()["name"] is None
+    assert bat.post("/api/login", json={"name": " бат ", "password": "nuuts-ug-1"}).json() == {"name": "Бат"}
+    assert len(bat.get("/api/me").json()["chats"]) == 1
+    assert bat.post("/api/erase", json={"name": "Бат", "password": "buruu-ug"}).status_code == 400
+    assert bat.post("/api/erase", json={"name": "Бат", "password": "nuuts-ug-1"}).status_code == 200
+    assert bat.post("/api/login", json={"name": "Бат", "password": "nuuts-ug-1"}).status_code == 400
+    assert dorj.get("/api/me").json()["name"] == "Дорж"
+
+
+def test_login_cookie_and_stored_secrets(people):
+    from app import main
+    reply = people[0].post("/api/register", json={"name": "Бат", "password": "nuuts-ug-1"})
+    cookie = reply.headers["set-cookie"].lower()
+    assert "httponly" in cookie and "samesite=strict" in cookie
+    kept = str(main.app.state.accounts.run("SELECT * FROM users")) + str(main.app.state.accounts.run("SELECT * FROM logins"))
+    assert "nuuts-ug-1" not in kept and people[0].cookies["mandal_login"] not in kept
+
+
+def test_accounts_refuse_bad_names_repeats_and_guessing(people):
+    bat = people[0]
+    new = lambda name, password: bat.post("/api/register", json={"name": name, "password": password}).status_code  # noqa: E731
+    assert [new("Бат", "short"), new("<b>", "nuuts-ug-1"), new("Батболд", "батболд"), new("Бат", "nuuts-ug-1"), new("БАТ", "nuuts-ug-9")] == [400, 400, 400, 200, 400]
+    for _ in range(8):
+        assert bat.post("/api/login", json={"name": "Бат", "password": "x"}).status_code == 400
+    assert "5 минут" in bat.post("/api/login", json={"name": "Бат", "password": "nuuts-ug-1"}).json()["error"]
+    assert bat.put("/api/chats", json={**saved(), "title": "x" * 400_000}).status_code == 413
+    assert bat.put("/api/chats", json={**saved(), "id": "../x"}).status_code == 422
+
+
+def test_only_the_newest_chats_are_kept(tmp_path):
+    store = Accounts(file=tmp_path / "a.db")
+    name, token = store.register("Бат", "nuuts-ug-1")
+    user = store.who(token)[0]
+    for n in range(55):
+        store.save(user, saved(n, at=n))
+    assert [c["id"] for c in store.chats(user)][::49] == ["chat0054", "chat0005"] and store.run("SELECT COUNT(*) FROM chats") == [(50,)]
+    with pytest.raises(AccountError):
+        store.login("Хэнч биш", "nuuts-ug-1")

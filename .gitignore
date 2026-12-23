@@ -5,3 +5,4 @@ __pycache__/
 .env.local
 evals/results/
 .vercel
+data/accounts.db*

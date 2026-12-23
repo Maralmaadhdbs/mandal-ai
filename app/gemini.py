@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 
 import httpx
 
+from .reader import LiveReader, aloud
+
 log = logging.getLogger("mandal")
 
 API = "https://generativelanguage.googleapis.com/v1beta"
@@ -60,7 +62,9 @@ class Piece:
 
 class Gemini:
     def __init__(self, key: str, models: list[str], thinking: str = "minimal",
-                 transport: httpx.AsyncBaseTransport | None = None, slow_start: float = SLOW_START):
+                 transport: httpx.AsyncBaseTransport | None = None, slow_start: float = SLOW_START,
+                 live: LiveReader | None = None):
+        self.live = live
         self.key, self.models, self.thinking, self.slow_start = key, models, thinking, slow_start
         self.http = httpx.AsyncClient(headers={"x-goog-api-key": key}, transport=transport,
                                       timeout=httpx.Timeout(60, connect=10))
@@ -69,9 +73,12 @@ class Gemini:
     def from_env(cls) -> Gemini | None:
         key = os.getenv("GEMINI_API_KEY", "").strip()
         models = [m.strip() for m in (os.getenv("GEMINI_MODELS") or DEFAULT_MODELS).split(",") if m.strip()]
-        return cls(key, models, os.getenv("GEMINI_THINKING") or "minimal") if key else None
+        return cls(key, models, os.getenv("GEMINI_THINKING") or "minimal",
+                   live=LiveReader(key, os.getenv("GEMINI_VOICE") or VOICE)) if key else None
 
     async def close(self) -> None:
+        if self.live:
+            await self.live.close()
         await self.http.aclose()
 
     async def stream(self, system: str, contents: list[dict], avoid: str | None = None) -> AsyncIterator[Piece]:
@@ -88,6 +95,18 @@ class Gemini:
         return "".join([p.text async for p in self._run(HEAR_MODELS, body)]).strip()
 
     async def speak(self, text: str) -> AsyncIterator[bytes]:
+        if self.live:
+            began = False
+            try:
+                async for sound in self.live.speak(text):
+                    began = True
+                    yield sound
+                return
+            except Exception as e:  # network, quota, timeout: the ordinary voices take over
+                log.warning("live voice: %s%s", type(e).__name__, " midway" if began else "")
+                if began:
+                    return  # starting again would repeat what was already heard
+        text = aloud(text)
         # Only this endpoint accepts a speaking style apart from the text; in the text it would be read aloud.
         said = {"type": "text", "text": text, "annotations": [{"type": "speech_metadata", "style": STYLE}]}
         body = {"input": [{"type": "user_input", "content": [said]}], "response_format": {"type": "audio"},

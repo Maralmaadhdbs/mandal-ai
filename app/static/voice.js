@@ -2,7 +2,7 @@
 // The customer can cut in while an answer is being read.
 // Uses ask(text, voice) and lastSpeech() from app.js, Ear, Interruption and onlySpeaker from ear.js.
 const Voice = (() => {
-  const SILENCE = 1400, WAIT = 60000, MAX = 30000; // milliseconds
+  const SILENCE = 1400, EARLY = 650, WAIT = 60000, MAX = 30000; // milliseconds
   const MIC_ERRORS = {
     NotAllowedError: "Микрофон хаалттай байна. Хаягийн мөрний зүүн талын дүрс дээр дарж Microphone-ийг Allow болгоод хуудсаа дахин ачаална уу. Болохгүй бол Windows-ийн Settings › Privacy & security › Microphone-ийг асаана уу.",
     NotFoundError: "Микрофон олдсонгүй. Чихэвч эсвэл микрофоноо залгаад дахин дарна уу.",
@@ -31,15 +31,20 @@ const Voice = (() => {
     const rec = new MediaRecorder(mic), parts = [], ended = new Promise(r => rec.onstop = r);
     rec.ondataavailable = e => parts.push(e.data);
     rec.start();
-    return { stop: async () => { if (rec.state !== "inactive") rec.stop(); await ended; return new Blob(parts, { type: rec.mimeType }); } };
+    const soFar = () => new Promise(r => { rec.addEventListener("dataavailable", () => r(new Blob(parts, { type: rec.mimeType })), { once: true }); rec.requestData(); });
+    return { soFar, stop: async () => { if (rec.state !== "inactive") rec.stop(); await ended; return new Blob(parts, { type: rec.mimeType }); } };
   }
 
-  // Records until the speaker pauses. Returns null when nobody spoke.
+  const hear = async clip => (await (await check(await fetch("/api/transcribe", { method: "POST", body: await wav(clip) }))).json()).text;
+
+  // Records until the speaker pauses. Returns null when nobody spoke, otherwise a function that gives the words.
+  // Recognition starts at the beginning of the pause; its result counts only if the speaker did not go on.
   // `cutIn`: a recording that began when the customer started talking over the answer.
   async function listen(mine, cutIn) {
     show("listen", "Сонсож байна… ярина уу");
     const rec = cutIn?.rec || record();
     const ear = Ear(performance.now());
+    let early = null, tries = 0;
     let begin = performance.now(), started = begin, wasMuted = muted;
     if (cutIn) ear.spoken = cutIn.spoken;
     sendNow = false;
@@ -51,6 +56,11 @@ const Voice = (() => {
       ear.hear(v, now);
       const talking = ear.spoken > MIN_SPEECH;
       if (!talking && muted) { begin = now; continue; } // a closed microphone may stay closed
+      if (early && early.last !== ear.last) early = null;
+      if (talking && !early && tries < 2 && now - ear.last > EARLY) {
+        tries++; early = { last: ear.last, text: rec.soFar().then(hear) };
+        early.text.catch(() => {}); // the whole recording is tried instead
+      }
       if (talking && (sendNow || now - ear.last > SILENCE)) break;
       if (!talking) { sendNow = false; if (now - begin > WAIT) break; started = now; }
       if (talking && now - started > MAX) break;
@@ -58,7 +68,8 @@ const Voice = (() => {
     const clip = await rec.stop();
     if (!on || mine !== turn || ear.spoken <= MIN_SPEECH) return null;
     loudness = ear.loudness();
-    return clip;
+    const head = early?.last === ear.last ? early.text : null;
+    return () => head ? head.then(text => text || hear(clip), () => hear(clip)) : hear(clip);
   }
 
   // Browsers record in different formats, so everything is sent as 16 kHz mono WAV.
@@ -131,7 +142,7 @@ const Voice = (() => {
         if (!on || mine !== turn) return;
         if (!clip) return stop("Дуу сонсогдсонгүй. Дахин ярих бол «Ярих» товчийг дарна уу.");
         show("think", "Ойлгож байна…");
-        const { text } = await (await check(await fetch("/api/transcribe", { method: "POST", body: await wav(clip) }))).json();
+        const text = await clip();
         if (!on || mine !== turn) return;
         if (!text) { show("think", "Сайн сонсогдсонгүй, дахин хэлнэ үү."); await sleep(1200); continue; }
         show("think", "Хариулт бэлдэж байна…");
