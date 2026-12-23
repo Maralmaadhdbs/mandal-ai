@@ -20,6 +20,9 @@ from pathlib import Path
 
 BASE = "https://www.mandal.mn"
 OUT = Path(__file__).resolve().parent.parent / "data" / "kb.json"
+# Terms that only the contract PDFs give. Their fonts cannot be read as text, so they were copied by hand.
+# The model always sees them (chat.py, _build_catalog), so they are not search passages as well.
+PDF_FACTS = json.loads((Path(__file__).parent / "pdf_facts.json").read_text(encoding="utf-8"))
 PRODUCT_IDS = range(1, 6)
 BUSINESS_IDS = range(1, 9)  # /company-products/N, stored as product 100 + N
 MAX_CHARS = 1100
@@ -167,6 +170,26 @@ def self_contained(table: list[str]) -> list[str]:
     return out
 
 
+def spread_reduction(markup: str) -> str:
+    """"In these cases we pay up to 50%:" is said once above a list. Without it a single case reads like an exclusion."""
+    def spread(m: re.Match) -> str:
+        label = f"Хохирлын {m.group(2)} дүнгээс хариуцах хэсгийг хасаж нөхөн төлбөр ОЛГОНО: "
+        return m.group(1) + re.sub(r"<li\b[^>]*>(?:<p\b[^>]*>)?", lambda li: li.group() + label, m.group(3))
+    return re.sub(r"((\d+% хүртэл) дүнгээс хариуцах хэсгийг хассан[^<]*Үүнд:\s*</p>\s*)(<ul\b.*?</ul>)", spread, markup, flags=re.S)
+
+
+def delay_totals(lines: list[str]) -> list[str]:
+    """Adds up "over 6 hours 45, over 12 hours another 45..." on each line, so that the model never has to."""
+    out, total = [], 0
+    for line in lines:
+        m = re.search(r"(\d+) цагаас илүү хугацаагаар нислэг хойшлогдсон тохиолдолд (нэмэлт )?(\d+) ам\.доллар", line)
+        if m:
+            total = int(m.group(3)) + (total if m.group(2) else 0)
+            line += f" ({m.group(1)} цагаас илүү бол нийт {total} ам.доллар хүртэл)"
+        out.append(line)
+    return out
+
+
 def benefit_limits(contract: list[str]) -> list[str]:
     """Per-case limit and own share of each benefit, which the coverage table on the product page leaves out."""
     out, name = [], ""
@@ -246,9 +269,16 @@ def add_product(kb: KB, payload: str, pid: int) -> dict:
     p = next(o for o in objects(payload, r'\{"id":%d,"title":"[^"]*","sub_title"' % pid) if "contract_text" in o)
     name, url = p["title"].strip(), f"{BASE}/products/{pid}"
     coverage = self_contained(to_lines(p["body"]))
-    contract = to_lines(p["contract_text"])
+    contract = delay_totals(to_lines(spread_reduction(p["contract_text"])))
     limits = benefit_limits(contract)
     coverage = with_limits(coverage, limits)
+    pdf = p.get("contract_pdf_url") or url
+    facts = PDF_FACTS.get(str(pid))
+    if facts:
+        if not pdf.endswith(facts["pdf"]):
+            raise SystemExit(f"{name}: гэрээний PDF солигдсон байна ({pdf}). scripts/pdf_facts.json-ийг шинэчилнэ үү. kb.json хэвээр үлдлээ.")
+        if replaced := facts.get("replaces"):  # one total for several benefits, which the PDF gives one by one
+            coverage = [f"{x.split(' | ')[0]} | дүн нь тус бүр өөр, гэрээний PDF-ийн хүснэгтэд бий" if replaced in x else x for x in coverage]
     features = [f"{f['title'].strip()}: {plain(f['body'])}" for f in p["features"]]
     risks = [f"{r['title'].strip()}: {plain(r['body'])}" for r in p["risks"]]
 
@@ -259,7 +289,6 @@ def add_product(kb: KB, payload: str, pid: int) -> dict:
     for c in p["conditions"]:
         kb.add(kind="faq", product=pid, title=name, url=url, section=c["title"].strip(), lines=faq_lines(c["body"]))
 
-    pdf = p.get("contract_pdf_url") or url
     kb.add(kind="contract", product=pid, title=f"{name} – гэрээний нөхцөл", url=pdf,
            section="Гэрээ", lines=contract)
     # A second contract variant is near-identical; keep only the passages that differ in substance.
@@ -267,7 +296,8 @@ def add_product(kb: KB, payload: str, pid: int) -> dict:
         kb.add(kind="contract", product=pid, title=f"{name} – ковид-19 багтсан гэрээний хувилбар", url=url,
                section="Гэрээ", lines=to_lines(p["contract_covid"]), keep=re.compile("ковид|covid", re.I))
     return {"id": pid, "name": name, "subtitle": plain(p["sub_title"]), "url": url, "contract_pdf": pdf,
-            "coverage": coverage, "limits": limits, "features": features, "risks": risks}
+            "coverage": coverage, "limits": limits, "features": features, "risks": risks,
+            "pdf_facts": facts["lines"] if facts else []}
 
 
 def add_business(kb: KB, pages: list[str]) -> list[dict]:

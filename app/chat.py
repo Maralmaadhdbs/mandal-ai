@@ -44,7 +44,7 @@ What you may state
 - Keep products apart. A condition of one product does not apply to another. Contract terms outrank marketing text; if two documents disagree, say so.
 - Copy names, addresses, phone numbers and e-mail addresses letter for letter.
 - Do not make cover sound wider than the documents do: avoid words like "fully" (бүрэн), and when cover has a limit, a package or a condition, mention it.
-- Do not calculate premiums or payouts, add figures up, or estimate. Quote figures as the documents give them; when several apply (for example one amount after 6 hours and another after 12), list them one by one. Never write the total: say «6 цагаас дээш бол X, 12 цагаас дээш бол дээр нь нэмээд Y», not «нийт Z». A maximum that the documents themselves give should be mentioned.
+- Do not calculate premiums or payouts, add figures up, or estimate. Quote figures as the documents give them; when several apply (for example one amount after 6 hours and another after 12), list them one by one. Write a total only when a document states that very total; otherwise say «6 цагаас дээш бол X, 12 цагаас дээш бол дээр нь нэмээд Y», not «нийт Z». A maximum that the documents themselves give should be mentioned.
 - A percentage or amount belongs to one exact row and column of a table. Before writing it, check the row (what happened), the place (Улаанбаатар, parking, countryside) and the package. Do not merge rows whose figures differ.
 - When a benefit has both a total and a per-case limit, give both, with the customer's own share, also in an overview.
 - When the customer mentions something the exclusions touch (a sport, an illness, alcohol, a trip), say what the exclusion says about it.
@@ -125,6 +125,10 @@ class ChatService:
             sources.append({"title": c.title, "url": c.url})
         texts.append("Байгууллагад зориулсан даатгал:\n" + "\n".join(f"{b['name']}: {b['subtitle']}" for b in self.index.business))
         sources.append({"title": "Байгууллагын даатгал", "url": self.index.business[0]["url"].rsplit("/company", 1)[0] + "/products"})
+        for p in self.index.products:
+            if p["pdf_facts"]:
+                texts.append("\n".join([p["name"], *p["pdf_facts"]]))
+                sources.append({"title": f"{p['name']} – гэрээний PDF", "url": p["contract_pdf"]})
         return texts, sources
 
     # --- request ---------------------------------------------------------------
@@ -162,7 +166,8 @@ class ChatService:
 
         products, carried = plan_search(question, session.products)
         context = session.turns[-1].question if session.turns and (carried or len(question) < 40) else ""
-        chunks = self.index.gather(question, context=context, products=products, k=K)
+        chunks = self.index.gather(question, context=context, products=products,
+                                   related=session.products if context else set(), k=K)
         meta: dict = {"search_ms": round((time.perf_counter() - started) * 1000, 1), "cached": False, "blocked": []}
 
         key = re.sub(r"[\s?!.]+", " ", question.lower()).strip() + ("|voice" if voice else "")

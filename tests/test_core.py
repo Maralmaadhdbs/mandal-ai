@@ -44,6 +44,40 @@ def test_tables_keep_place_package_and_missing_cover():
     assert "healthclaim@mandal.mn" in text and "ОСНААК" in text
 
 
+def test_child_benefits_come_from_the_contract_pdf():
+    # The product page shows one total for three benefits; only the PDF gives each amount.
+    service = service_with(FakeGemini())
+    sheet = next(t for t, s in zip(service.catalog, service.catalog_sources) if s["url"].endswith("fd0f7003-ecef-4272-8c41-7a6f0edfb8c9.pdf"))
+    broken = next(x for x in sheet.split("\n") if "хугарсан" in x)
+    assert "5 сая: 250,000₮" in broken and "5,000,000" not in broken
+    assert "Даатгалын хураамж | 3 сая: 100,000₮" in sheet
+    assert not any("бэртэх" in line and "5,000,000" in line for p in INDEX.products for line in p["coverage"])
+    assert not any("бэртэх" in line and "5,000,000" in line for c in INDEX.chunks for line in c.text.split("\n"))
+
+
+def test_reduced_payment_is_stated_on_every_case():
+    line = next(x for c in INDEX.chunks for x in c.text.split("\n") if "камерын бичлэг байхгүй" in x)
+    assert "50% хүртэл" in line and "ОЛГОНО" in line
+
+
+def test_flight_delay_totals_are_in_the_evidence():
+    terms = "\n".join(x for c in INDEX.chunks for x in c.text.split("\n") if "цагаас илүү хугацаагаар нислэг" in x)
+    for hours, total in ((6, 45), (12, 90), (18, 135), (24, 180)):
+        assert f"{hours} цагаас илүү бол нийт {total} ам.доллар хүртэл" in terms
+    assert unsupported("Нийт 90 ам.доллар хүртэл.", evidence_numbers(terms)) == []
+
+
+def test_claim_guide_of_another_product_is_left_out():
+    question = "Солонгост хэвтэн эмчлүүлбэл нэг удаад дээд тал нь хэдийг төлөх вэ, би өөрөө хэдийг гаргах вэ?"
+    for products in ({2}, {1}):
+        assert not any(c.kind == "claims" and c.product == 103 for c in INDEX.gather(question, products=products, k=9))
+    staff = "Ажилтны эрүүл мэндийн даатгалтай, хэвтэн эмчлүүлэхийн өмнө яах вэ?"
+    assert any("24 - 48" in c.text for c in INDEX.gather(staff, products=detect_products(staff), k=9))
+    # "Хөдөө бол?" names domestic travel, but after a car question the car guide must stay available.
+    assert any(c.kind == "claims" and c.product == 1 for c in INDEX.gather(
+        "Хөдөө осол гарвал зураг авах уу?", context="Машинаа мөргүүлчихлээ, яах вэ?", products={3}, related={1}, k=9))
+
+
 # --- number guard ------------------------------------------------------------
 def test_number_formats_are_equivalent():
     allowed = evidence_numbers("15 сая төгрөг, 45,000₮, $180, 4 – 92 хоног")

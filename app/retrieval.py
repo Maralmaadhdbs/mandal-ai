@@ -144,11 +144,13 @@ class Index:
         found = [c for c in self.chunks if c.product == product and re.search("ОЛГОХГҮЙ|ХАМААРАХГҮЙ", c.section.upper())]
         return sorted(found, key=lambda c: c.kind != "faq")[:4]
 
-    def gather(self, text: str, *, context: str = "", products: set[int] | None = None, k: int = 7) -> list[Chunk]:
+    def gather(self, text: str, *, context: str = "", products: set[int] | None = None,
+               related: set[int] = frozenset(), k: int = 7) -> list[Chunk]:
         """Search results plus the exclusions of the product in question.
 
-        "Will it pay if...?" must never be answered from the coverage side alone."""
-        hits = self.search(text, context=context, products=products, k=k)
+        "Will it pay if...?" must never be answered from the coverage side alone.
+        `related`: products of the previous turn, for a short follow-up that may still be about them."""
+        hits = self.search(text, context=context, products=products, related=related, k=k)
         if products and len(products) <= 2:
             hits += [c for p in sorted(products) for c in self.exclusions(p) if c not in hits]
         if products and len(products) == 1 and _DETAIL.search(" ".join(words(text))):
@@ -169,7 +171,8 @@ class Index:
             query[f] = max(query[f], 0.25)
         return query
 
-    def search(self, text: str, *, context: str = "", products: set[int] | None = None, k: int = 7) -> list[Chunk]:
+    def search(self, text: str, *, context: str = "", products: set[int] | None = None,
+               related: set[int] = frozenset(), k: int = 7) -> list[Chunk]:
         scores: dict[int, float] = defaultdict(float)
         n = len(self.chunks)
         for f, qw in self._query(text, context).items():
@@ -185,6 +188,8 @@ class Index:
             scores[i] *= KIND_BOOST[c.kind]
             if products and c.product is not None:
                 scores[i] *= 1.5 if c.product in products else 0.5
+                if c.kind == "claims" and c.product not in products | related:
+                    scores[i] = 0.0  # the steps of one product are wrong advice for another
             if c.kind == "news" and _POSTS.search(text):
                 scores[i] = 0.0  # an old appointment must not compete with the company page
         ranked = sorted((i for i in scores if scores[i]), key=lambda i: (-scores[i], i))[:k]

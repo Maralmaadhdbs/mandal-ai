@@ -58,7 +58,7 @@ The key stays on the server. HTTPS is included, so voice works too. All visitors
 ```mermaid
 flowchart LR
     subgraph Offline["Offline: scripts/ingest.py"]
-        W["mandal.mn<br/>5 personal and 8 business products,<br/>contracts, FAQ, claims, company, news"] --> X["Decode page payload<br/>tables and ✓ / ✗ icons to text"] --> KB[("data/kb.json<br/>389 passages")]
+        W["mandal.mn<br/>5 personal and 8 business products,<br/>contracts, FAQ, claims, company, news"] --> X["Decode page payload<br/>tables and ✓ / ✗ icons to text"] --> KB[("data/kb.json<br/>390 passages")]
     end
     subgraph Online["Online: FastAPI"]
         U["Browser chat"] -->|"POST /api/chat"| P["Detect product,<br/>use previous turn"]
@@ -76,7 +76,7 @@ flowchart LR
 
 | Part | File | Job |
 |---|---|---|
-| Ingestion | `scripts/ingest.py` | Website to clean passages, each with product, section and link |
+| Ingestion | `scripts/ingest.py` | Website to clean passages, each with product, section and link. `scripts/pdf_facts.json` holds terms that only the contract PDFs give |
 | Search | `app/retrieval.py` | Finds passages in a few milliseconds, inside the process |
 | Conversation | `app/chat.py` | Prompt, session, streaming, sources, answer cache |
 | Model | `app/gemini.py` | Streams from Gemini, moves to the next free model when one is out of quota, failing, disconnected or slow to start |
@@ -115,7 +115,7 @@ flowchart LR
 |---|---|---|
 | Retrieval with citations | Fine-tuning | Terms change. Updating a file is safer than retraining, and answers can be traced |
 | Retrieval with citations | Whole website in every prompt | Slower and costlier, and does not grow |
-| BM25 with Mongolian folding | Vector database | 389 passages; exact terms and amounts matter; Latin typing is handled explicitly; no second vendor. Embeddings are the next step if content grows to thousands of pages |
+| BM25 with Mongolian folding | Vector database | 390 passages; exact terms and amounts matter; Latin typing is handled explicitly; no second vendor. Embeddings are the next step if content grows to thousands of pages |
 | Guard on figures only | Second model checks each answer | A second model would delay the first words. Wrong figures are the costliest error and can be checked exactly |
 | Gemini free tier, three models in turn | One paid model | Anyone can run the demo at no cost. The model is behind one small file, so a paid model can replace it. Models are set in `.env` |
 
@@ -154,7 +154,7 @@ How to read these numbers: the checks look for key facts, so they do not prove t
 
 ## Limits
 
-- **Coverage.** Five personal products have full contract terms. The site gives the eight business products only a short table each, and home, borrower and compulsory driver insurance only a claims guide, so for more the bot refers to the call centre. The latest 45 news items are included; older ones and financial report PDFs are not. The site gives most older news one identical date, so the bot is told that their age is unknown.
+- **Coverage.** Five personal products have full contract terms. The site gives the eight business products only a short table each, and home, borrower and compulsory driver insurance only a claims guide, so for more the bot refers to the call centre. Contract text comes from the website. The PDFs are not read automatically: terms found only there (child insurance benefits and premium, one car exclusion) were copied by hand, and ingestion stops if one of those two PDFs is replaced. The latest 45 news items are included; older ones and financial report PDFs are not. The site gives most older news one identical date, so the bot is told that their age is unknown.
 - **The guard checks figures, not wording.** It checks that a figure exists in the documents for this question, not that it is attached to the right condition. An amount or number of days the customer mentioned is accepted, and small numbers in words (`таван хоног`) are not checked. Names and addresses are not checked, and a sentence with correct figures could still misstate a condition. Source links make that visible but do not prevent it, and the model chooses which source to name.
 - **Inconsistencies on the website itself**, worth fixing at the source: all three domestic travel packages are headed `БАГЦ 1`; the child insurance contract defines the insured object as a vehicle; the claims page advertises one-day settlement while the FAQ allows 10 working days.
 - **Voice has not been measured with a range of real speakers**, accents or noisy rooms. The free speech models also have small per-minute limits; the app tries two in turn, and the written answer stays on the page.
