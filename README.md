@@ -2,12 +2,16 @@
 
 **Try it live: [mandal-ai-omega.vercel.app](https://mandal-ai-omega.vercel.app)** (no sign-in needed)
 
-> ### 🎙️ Talk to it: шууд ярьж үзээрэй
-> 1. Open the [live chatbot](https://mandal-ai-omega.vercel.app) on a phone or computer, press the sound-wave button beside the question box and allow the microphone.
-> 2. Ask aloud in Mongolian, for example **«Мал мөргөчихвөл даатгал төлөх үү?»**
-> 3. It answers aloud and then listens again, like a phone call. You can cut in while it is speaking.
+> ### 🎙️ Talk to it
+> You can have a spoken conversation with the chatbot in Mongolian, like a phone call.
 >
-> Spoken answers go through the same sources and figure checks as written ones.
+> 1. Open the [live chatbot](https://mandal-ai-omega.vercel.app) on a phone or computer.
+> 2. Press the sound-wave button beside the question box and allow the microphone.
+> 3. Ask your question aloud. It answers aloud, then listens for the next one. You can interrupt it at any time.
+>
+> A question to start with: **«Мал мөргөчихвөл даатгал төлөх үү?»** (*Does insurance pay if I hit livestock?*)
+>
+> Spoken answers use the same sources and figure checks as written ones.
 
 A Mongolian-language chatbot that explains Mandal Insurance (Мандал Даатгал) products like an insurance advisor would, using only the company's public website. It also explains Мандал Хуримтлал, the savings fund app of its sister company Mandal Asset Management, from that company's own site. Answers link to their sources and show the contract clause they used, and amounts, percentages and deadlines are checked against the sources before they are shown. Customers can type, or talk to it aloud in Mongolian.
 
