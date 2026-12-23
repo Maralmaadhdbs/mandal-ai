@@ -95,6 +95,8 @@ PRODUCT_TERMS = {
     107: ["давхар даатгал"],
     108: ["барилга угсралт", "барилгын ажил", "гүйцэтгэгчийн эрсдэл"],
 }
+SAVINGS = 201  # Мандал Хуримтлал, an investment fund of a sister company
+PRODUCT_TERMS[SAVINGS] = ["хуримтлал", "хуримтлуулах", "мандал ассет", "mandal asset", "mandal savings", "хөрөнгө оруулалтын сан", "нэгж эрх"]
 _TERMS = {pid: [[w[:6] for w in words(t)] for t in terms] for pid, terms in PRODUCT_TERMS.items()}
 
 
@@ -186,6 +188,8 @@ class Index:
         for i in scores:
             c = self.chunks[i]
             scores[i] *= KIND_BOOST[c.kind]
+            if c.product == SAVINGS and SAVINGS not in (products or ()):
+                scores[i] = 0.0  # how to close a savings plan is no answer to "how do I cancel my policy?"
             if products and c.product is not None:
                 scores[i] *= 1.5 if c.product in products else 0.5
                 if c.kind == "claims" and c.product not in products | related:

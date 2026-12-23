@@ -2,7 +2,7 @@
 
 **Try it live: [mandal-ai-omega.vercel.app](https://mandal-ai-omega.vercel.app)** (no sign-in needed)
 
-A Mongolian-language chatbot that explains Mandal Insurance (Мандал Даатгал) products like an insurance advisor would, using only the company's public website. Answers link to their sources and show the contract clause they used, and amounts, percentages and deadlines are checked against the sources before they are shown. Customers can type, or talk to it aloud in Mongolian.
+A Mongolian-language chatbot that explains Mandal Insurance (Мандал Даатгал) products like an insurance advisor would, using only the company's public website. It also explains Мандал Хуримтлал, the savings fund app of its sister company Mandal Asset Management, from that company's own site. Answers link to their sources and show the contract clause they used, and amounts, percentages and deadlines are checked against the sources before they are shown. Customers can type, or talk to it aloud in Mongolian.
 
 The second task, the architecture of a no-code AI agent platform, is in **[docs/no-code-agent-platform.md](docs/no-code-agent-platform.md)**.
 
@@ -35,7 +35,7 @@ Open **http://localhost:8000**.
 
 - **No key?** The app still starts. It then shows the most relevant official passages word for word, without conversation. `GET /api/health` reports `"mode": "ai"` or `"extract"`.
 - **"Асуултын хязгаар" message?** The free tier limits questions per minute and per day. The app already tries three free models in turn. Your limits are shown in [AI Studio](https://aistudio.google.com/rate-limit).
-- **Voice.** Press `🎤 Ярих`, allow the microphone and speak. Your words appear while you speak (desktop Chrome only; Chrome recognises this preview with Google's online service, and the question itself comes from Gemini. Edge was tried and got most Mongolian words wrong, so the preview is off there). It answers aloud and then listens again. Browsers allow the microphone only on `localhost` or HTTPS.
+- **Voice.** Press `🎤 Ярих`, allow the microphone and speak. Your words appear while you speak (desktop Chrome only; Chrome recognises this preview with Google's online service, and the question itself comes from Gemini. Edge was tried and got most Mongolian words wrong, so the preview is off there). When you pause for 1.4 seconds, or press `Асуух`, it answers aloud and then listens again. Browsers allow the microphone only on `localhost` or HTTPS.
 - The collected website data is included in `data/kb.json`, so no crawling is needed. To refresh it, run `python scripts/ingest.py` and restart.
 
 Things to try: `Осол болчихлоо, одоо яах вэ?`, `mashinii daatgald mal murguvul heden huvi olgoh ve` (Latin typing), then the follow-up `Хөдөө бол?`.
@@ -58,7 +58,7 @@ The key stays on the server. HTTPS is included, so voice works too. All visitors
 ```mermaid
 flowchart TB
     subgraph Offline["Offline: scripts/ingest.py"]
-        W["mandal.mn<br/>5 personal and 8 business products,<br/>contracts, FAQ, claims, company, news"] --> X["Decode page payload<br/>tables and ✓ / ✗ icons to text"] --> KB[("data/kb.json<br/>390 passages")]
+        W["mandal.mn<br/>5 personal and 8 business products,<br/>contracts, FAQ, claims, company, news<br/>mandalasset.mn: savings app"] --> X["Decode page payload<br/>tables and ✓ / ✗ icons to text"] --> KB[("data/kb.json<br/>402 passages")]
     end
     subgraph Online["Online: FastAPI"]
         U["Browser chat"] -->|"POST /api/chat"| P["Detect product,<br/>use previous turn"]
@@ -81,7 +81,7 @@ flowchart TB
 | Conversation | `app/chat.py` | Prompt, session, streaming, sources, answer cache |
 | Model | `app/gemini.py` | Streams from Gemini, moves to the next free model when one is out of quota, failing, disconnected or slow to start |
 | Guard | `app/guard.py` | Withholds sentences with unsupported figures, collects source numbers. Figures spelled out in words are checked too |
-| API and page | `app/main.py`, `app/static/` | Server-sent events, chat page (`app.js`), voice loop (`voice.js`) |
+| API and page | `app/main.py`, `app/static/` | Server-sent events, chat page (`app.js`), voice loop (`voice.js`), telling the customer from voices behind them (`ear.js`) |
 
 Voice is a layer around the same conversation, so spoken answers pass the same search, rules and guard:
 
@@ -93,7 +93,7 @@ flowchart LR
 ## How each requirement is met
 
 **No made-up answers.** Four layers, so that one failing does not expose the customer:
-1. The model gets only passages from mandal.mn and is told to say when they do not contain the answer.
+1. The model gets only passages from mandal.mn, and from mandalasset.mn when asked about the savings app, and is told to say when they do not contain the answer.
 2. The model must mark each fact with the number of the document it came from. The app turns the marks into links under the answer and ignores numbers that do not exist.
 3. The number guard checks every sentence before it is displayed. Amounts, percentages and deadlines must exist in the sources (`15 сая` and `15,000,000₮` count as equal, and a percentage must be a percentage in the sources). A percentage that only the customer mentioned may be denied but not confirmed. Otherwise the sentence is replaced by a referral to the call centre.
 4. When a product is known, its exclusions are always added, so "will it pay if…?" is never answered from the marketing side alone.
@@ -115,7 +115,7 @@ flowchart LR
 |---|---|---|
 | Retrieval with citations | Fine-tuning | Terms change. Updating a file is safer than retraining, and answers can be traced |
 | Retrieval with citations | Whole website in every prompt | Slower and costlier, and does not grow |
-| BM25 with Mongolian folding | Vector database | 390 passages; exact terms and amounts matter; Latin typing is handled explicitly; no second vendor. Embeddings are the next step if content grows to thousands of pages |
+| BM25 with Mongolian folding | Vector database | 402 passages; exact terms and amounts matter; Latin typing is handled explicitly; no second vendor. Embeddings are the next step if content grows to thousands of pages |
 | Guard on figures only | Second model checks each answer | A second model would delay the first words. Wrong figures are the costliest error and can be checked exactly |
 | Gemini free tier, three models in turn | One paid model | Anyone can run the demo at no cost. The model is behind one small file, so a paid model can replace it. Models are set in `.env` |
 
@@ -148,15 +148,15 @@ These questions had become too easy to find the remaining errors, so a separate 
 
 The larger `gemini-helium` took 16 to 29 s to start in a few trial requests, so it is only the last resort.
 
-Voice, tried with computer-generated Mongolian speech: recognition took 1.0 to 1.2 s and speech started 2.6 to 3.0 s after the answer (four clips; the plainer voice used before had started after 0.7 to 1.2 s on an earlier day and 2.7 s on the same day). The recogniser is told to expect Mongolian and is given about 270 insurance words. On six synthetic clips with added noise and phone-line quality this cut wrong words from 34% to 15%; on the clean clips 7% were wrong. In the first trial the model spelled the police number 102 as "one hundred", so spoken answers must use digits. When the model still writes a figure in words, it is turned into digits and checked against the documents; phone numbers in words and anything unreadable are withheld. The voice (`GEMINI_VOICE`, default Sulafat) is asked for a relaxed phone-call style. Google's library had no Mongolian speaker among 2,150 voices on 2026-12-22, so some accent remains.
+Voice, tried with computer-generated Mongolian speech: recognition took 1.0 to 1.2 s and speech started 2.6 to 3.0 s after the answer (four clips; the plainer voice used before had started after 0.7 to 1.2 s on an earlier day and 2.7 s on the same day). The recogniser is told to expect Mongolian and is given about 270 insurance words. On six synthetic clips with added noise and phone-line quality this cut wrong words from 34% to 15%; on the clean clips 7% were wrong. In the first trial the model spelled the police number 102 as "one hundred", so spoken answers must use digits. When the model still writes a figure in words, it is turned into digits and checked against the documents; phone numbers in words and anything unreadable are withheld. The voice (`GEMINI_VOICE`, default Vindemiatrix) is asked for a relaxed phone-call style. Google's library had no Mongolian speaker among 2,150 voices on 2026-12-22, so some accent remains.
 
 How to read these numbers: the checks look for key facts, so they do not prove that every sentence is right. After reading the first run I loosened four checks that rejected correct answers and tightened the prompt, so this is not a blind score. On 2026-12-23 another check of 29 questions found 22 right; the child benefit, unproven parking damage, flight delay and hospital answers were then corrected and asked again. The table above was measured before those changes.
 
 ## Limits
 
-- **Coverage.** Five personal products have full contract terms. The site gives the eight business products only a short table each, and home, borrower and compulsory driver insurance only a claims guide, so for more the bot refers to the call centre. Contract text comes from the website. The PDFs are not read automatically: terms found only there (child insurance benefits and premium, one car exclusion) were copied by hand, and ingestion stops if one of those two PDFs is replaced. The latest 45 news items are included; older ones and financial report PDFs are not. The site gives most older news one identical date, so the bot is told that their age is unknown.
+- **Coverage.** Of the four Mandal Asset funds only Мандал Хуримтлал is covered (app, guides, FAQ, employee pension), and its site publishes no minimum amount or fee there. Five personal products have full contract terms. The site gives the eight business products only a short table each, and home, borrower and compulsory driver insurance only a claims guide, so for more the bot refers to the call centre. Contract text comes from the website. The PDFs are not read automatically: terms found only there (child insurance benefits and premium, one car exclusion) were copied by hand, and ingestion stops if one of those two PDFs is replaced. The latest 45 news items are included; older ones and financial report PDFs are not. The site gives most older news one identical date, so the bot is told that their age is unknown.
 - **The guard checks figures, not wording.** It checks that a figure exists in the documents for this question, not that it is attached to the right condition. An amount or number of days the customer mentioned is accepted, and small numbers in words (`таван хоног`) are not checked. Names and addresses are not checked, and a sentence with correct figures could still misstate a condition. Source links and the quoted contract clause make that visible but do not prevent it. The model chooses which source to name, and an answer can appear without a link if it names none.
 - **Inconsistencies on the website itself**, worth fixing at the source: all three domestic travel packages are headed `БАГЦ 1`; the child insurance contract defines the insured object as a vehicle; the claims page advertises one-day settlement while the FAQ allows 10 working days.
-- **Voice has not been measured with a range of real speakers**, accents or noisy rooms. The free speech models also have small per-minute limits; the app tries two in turn, and the written answer stays on the page.
+- **Voice has not been measured with a range of real speakers**, accents or noisy rooms. Voices behind the customer are told apart only by being quieter: someone equally loud is still heard, and then the `Асуух` button ends the wait. Each free voice that reads answers aloud allows about 10 requests a day. The app tries four in turn (the last two sound plainer and may start later); when all are used up it says so, the written answer stays on the page and the customer can keep talking.
 - **Sessions are in memory.** The browser also sends the recent turns, so a chat continues when another server process answers. The limits of 30 requests a minute and 400 a day per address are counted per process, so they slow misuse down but are not a hard cap on the shared quota. For production: shared sessions and limits, a scheduled refresh with a review of changes, hand-over to a human agent, and feedback buttons that feed the evaluation set.
 - **Privacy.** The server does not store customer text or audio. Past chats are saved only in the customer's own browser and can be deleted there; on a shared computer the next user can see them. Messages and recordings go to Google's Gemini API. On the free tier [Google may use them to improve its products and people may read them](https://ai.google.dev/gemini-api/terms), so the page asks users not to enter personal data. Real customers would need the paid tier or another contract.

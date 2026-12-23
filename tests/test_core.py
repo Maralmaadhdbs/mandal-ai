@@ -1,5 +1,8 @@
 import asyncio
 import json
+import shutil
+import subprocess
+from pathlib import Path
 
 import httpx
 import pytest
@@ -12,6 +15,7 @@ from app.retrieval import Index, detect_products, fold
 from evals.run_retrieval import evaluate
 
 INDEX = Index()
+ROOT = Path(__file__).resolve().parent.parent
 
 
 # --- retrieval ---------------------------------------------------------------
@@ -26,6 +30,15 @@ def test_latin_typing_matches_cyrillic(cyrillic, latin):
 def test_search_quality_does_not_regress():
     result = evaluate(INDEX)
     assert result["hit@9"] >= 0.9, result["misses"]
+
+
+def test_savings_fund_is_found_only_when_asked_about():
+    found = INDEX.gather("Мандал Хуримтлал гэж юу вэ", products=detect_products("Мандал Хуримтлал гэж юу вэ"))
+    assert found[0].product == 201 and any("7575-9911" in c.text for c in found)
+    asked = "hurimtlalaa yaj tsutslah ve"
+    assert any("5–10 хоногийн" in c.text for c in INDEX.gather(asked, products=detect_products(asked)))
+    for question in ("Даатгалаа яаж цуцлах вэ", "Компани хэзээ байгуулагдсан бэ", "Аппликейшн байгаа юу"):
+        assert all(c.product != 201 for c in INDEX.gather(question, products=detect_products(question)))
 
 
 def test_product_detection():
@@ -236,6 +249,41 @@ def test_errors_are_readable_and_do_not_enter_history(status, expected, calls):
     events = ask(service, "Сайн уу")
     assert events[-1]["type"] == "error" and expected in events[-1]["text"] and len(fake.calls) == calls
     assert not service.sessions[events[0]["session_id"]].turns
+
+
+def test_older_voices_read_aloud_when_the_first_two_are_out_of_quota():
+    """Each voice model allows only 10 free requests a day; the older ones reject a speaking style."""
+    calls = []
+
+    def google(request):
+        body = json.loads(request.content)
+        styled = "annotations" in body["input"][0]["content"][0]
+        calls.append((body["model"], styled))
+        if "3.8" in body["model"]:
+            return httpx.Response(429, json={})
+        if styled:
+            return httpx.Response(400, json={})
+        sound = {"delta": {"type": "audio", "data": "AAEC"}}
+        return httpx.Response(200, text=f"data: {json.dumps(sound)}\n\n")
+
+    async def run():
+        return b"".join([part async for part in Gemini("k", ["one"], transport=httpx.MockTransport(google)).speak("Сайн.")])
+    assert asyncio.run(run()) == b"\x00\x01\x02"
+    assert calls == [("gemini-3.8-flash-tts", True), ("gemini-3.8-flash-lite-tts", True), ("gemini-3.1-flash-tts-preview", False)]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node.js")
+def test_people_behind_the_customer_do_not_keep_the_microphone_open():
+    """Three seconds of the customer, then only quieter voices; the wait must end and those voices be turned down."""
+    script = """
+      const { Ear, onlySpeaker } = require("./app/static/ear.js"), ear = Ear(0);
+      let t = 0;
+      for (; t < 30000 && !(ear.spoken > 250 && t - ear.last > 1400);) { t += 40; ear.hear(t < 1000 ? 0.002 : t < 4000 ? (t % 400 < 80 ? 0.04 : 0.1) : 0.02, t); }
+      const x = Float32Array.from({ length: 80000 }, (_, i) => (i < 48000 ? 0.1 : 0.02) * Math.sin(i / 5)), y = onlySpeaker(x, 16000);
+      console.log(JSON.stringify([t, Math.max(...y.slice(0, 48000)) > 0.09, Math.max(...y.slice(60000)) < 0.002]));"""
+    done = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT, check=True, timeout=30)
+    ended, kept, hushed = json.loads(done.stdout)
+    assert 5000 < ended < 5700 and kept and hushed
 
 
 def test_slow_model_is_replaced_before_any_text():

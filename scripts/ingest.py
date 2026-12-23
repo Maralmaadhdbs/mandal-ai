@@ -23,6 +23,10 @@ OUT = Path(__file__).resolve().parent.parent / "data" / "kb.json"
 # Terms that only the contract PDFs give. Their fonts cannot be read as text, so they were copied by hand.
 # The model always sees them (chat.py, _build_catalog), so they are not search passages as well.
 PDF_FACTS = json.loads((Path(__file__).parent / "pdf_facts.json").read_text(encoding="utf-8"))
+# Мандал Хуримтлал is a fund of a sister company with its own site, but customers ask Mandal about it.
+SAVINGS = "https://www.mandalasset.mn"
+SAVINGS_ID = 201  # as in app/retrieval.py: these passages are used only when the question is about savings
+SAVINGS_GUIDES = ["create", "link-card", "card", "cancel"]
 PRODUCT_IDS = range(1, 6)
 BUSINESS_IDS = range(1, 9)  # /company-products/N, stored as product 100 + N
 MAX_CHARS = 1100
@@ -30,7 +34,7 @@ BLOCK_TAGS = {"p", "div", "li", "br", "h1", "h2", "h3", "h4", "h5", "h6", "ul", 
 
 
 def fetch(path: str) -> str:
-    req = urllib.request.Request(BASE + path, headers={"User-Agent": "Mozilla/5.0 (compatible; kb-ingest)"})
+    req = urllib.request.Request(path if path.startswith("http") else BASE + path, headers={"User-Agent": "Mozilla/5.0 (compatible; kb-ingest)"})
     with urllib.request.urlopen(req, timeout=30) as res:
         return res.read().decode("utf-8")
 
@@ -354,6 +358,14 @@ def add_claim_steps(kb: KB, page: str) -> int:
     return len(steps)
 
 
+def article(news_id: int) -> str:
+    """The text of one news item: the last piece of raw HTML on its page (the earlier ones are site styles and metadata)."""
+    payload = flight_payload(fetch(f"/news/{news_id}"))
+    found = re.findall(r'"__html":("(?:[^"\\]|\\.)*")', payload)
+    text = resolve(json.loads(found[-1]), flight_rows(payload)) if found else ""
+    return text if text.lstrip().startswith("<") else ""
+
+
 def add_news(kb: KB, payload: str) -> int:
     seen: set[str] = set()
     items = objects(payload, r'\{"id":\d+,"category_id"') + objects(payload, r'\{"id":\d+,"title":"[^"]*","sub_title"')
@@ -361,15 +373,19 @@ def add_news(kb: KB, payload: str) -> int:
         return str(n.get("created_date") or n.get("created_at") or "")[:10]
     # Dozens of older articles carry the day they were copied to the new site, which says nothing about their age.
     per_day = Counter(day(n) for n in {n["id"]: n for n in items}.values())
+    chosen = []
     for n in items:
         title = html.unescape(n.get("title") or "").strip()
-        if "reading_time" not in n or not title or title in seen or not n.get("active"):
-            continue
-        seen.add(title)
+        if "reading_time" in n and title and title not in seen and n.get("active"):
+            seen.add(title)
+            chosen.append((title, n))
+    with ThreadPoolExecutor(4) as pool:  # since 2026-12-23 the list no longer carries the texts
+        bodies = list(pool.map(lambda item: item[1].get("body") or article(item[1]["id"]), chosen))
+    for (title, n), body in zip(chosen, bodies):
         date = day(n) if per_day[day(n)] <= 5 else "хуучин мэдээ, огноо нь тодорхойгүй"
         kb.add(kind="news", title=f"{title} ({date})", url=f"{BASE}/news/{n['id']}", section="Мэдээ, блог",
-               lines=to_lines(n.get("body") or ""))
-    return len(seen)
+               lines=to_lines(body))
+    return sum(1 for body in bodies if body)
 
 
 def decode_emails(page: str) -> str:
@@ -385,9 +401,44 @@ def page_lines(page: str) -> list[str]:
             if re.search(r"[А-Яа-яӨөҮү\d@]", x) and "ачаалж байна" not in x.lower()]
 
 
+def add_savings(kb: KB, pages: dict[str, str]) -> int:
+    def body(path: str, start: str) -> list[str]:
+        """Lines from the last heading that is exactly `start` to the footer."""
+        lines = to_lines(pages[SAVINGS + path])
+        lines = lines[:len(lines) - lines[::-1].index("Бидний тухай") - 1]
+        return lines[len(lines) - lines[::-1].index(start):]
+
+    def add(path: str, section: str, lines: list[str], kind: str = "product") -> None:
+        kb.add(kind=kind, title="Мандал Хуримтлал", url=SAVINGS + path, section=section, lines=lines, product=SAVINGS_ID, split=False)
+
+    before, footer = len(kb.chunks), to_lines(pages[f"{SAVINGS}/msf"])
+    contact = [x for x in footer if x.startswith("7575-") or x.startswith("support@") or "тоот" in x]
+    app = [x for x in body("/msf", "Үрдэг биш Хуримтлуулдаг апп") if len(x) > 25]
+    app = app[:next(i for i, x in enumerate(app) if x.startswith("Ажилтан"))]
+    add("/msf", "Хуримтлалын апп", ["[Мандал Санхүүгийн Нэгдлийн Мандал Ассет Менежмент ХХК-ийн хөрөнгө оруулалтын сан, даатгал биш.]", *app,
+                                    "Мандал Ассет Менежмент ХХК-тай холбогдох: " + ", ".join(contact)])
+    # The worked example is left out: its monthly payments do not add up to the totals the page shows.
+    pension = [x for x in body("/msf/pension", "Ажилтны тэтгэврийн сан") if x.startswith(("Ажилтан", "Тухайн", "Санхүүгийн зохицуулах"))]
+    add("/msf/pension", "Ажилтны тэтгэврийн сан", pension)
+    for name in SAVINGS_GUIDES:
+        page = f"/guide/msf/{name}"
+        title = to_lines(pages[SAVINGS + page])[0].split(" · ")[0]
+        add(page, title, body(page, title))
+    question, answer = "", []
+    for line in [*body("/guide/faq", "Түгээмэл асуулт хариулт"), "?"]:
+        if line.endswith("?"):
+            if question:
+                add("/guide/faq", question, answer, "faq")
+            question, answer = line, []
+        else:
+            answer.append(line)
+    return len(kb.chunks) - before
+
+
 def main() -> None:
     paths = [f"/products/{i}" for i in PRODUCT_IDS] + [f"/company-products/{i}" for i in BUSINESS_IDS] \
-        + ["/compensation", "/about", "/news"]
+        + ["/compensation", "/about", "/news"] \
+        + [SAVINGS + p for p in ("/msf", "/msf/pension", "/guide/faq", *(f"/guide/msf/{g}" for g in SAVINGS_GUIDES))]
     with ThreadPoolExecutor(4) as pool:
         pages = dict(zip(paths, pool.map(fetch, paths)))
 
@@ -409,15 +460,16 @@ def main() -> None:
     kb.add(kind="company", title="Мандал даатгалын тухай", url=f"{BASE}/about", section="Компанийн тухай",
            lines=[x for x in about if x not in chrome or x == "Нөхөн төлбөр"], split=False)
     news = add_news(kb, flight_payload(pages["/news"]))
+    savings = add_savings(kb, pages)
 
-    if len(products) != 5 or any(not p["coverage"] for p in products) or len(business) != 8 or steps < 6 or len(kb.chunks) < 100:
+    if len(products) != 5 or any(not p["coverage"] for p in products) or len(business) != 8 or steps < 6 or savings < 12 or news < 30 or len(kb.chunks) < 300:
         raise SystemExit("Сайтын бүтэц өөрчлөгдсөн бололтой: kb.json-ийг дарж бичсэнгүй.")
     OUT.parent.mkdir(exist_ok=True)
     OUT.write_text(json.dumps({
         "source": BASE, "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "products": products, "business": business, "chunks": kb.chunks,
     }, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(f"OK: {len(products)} + {len(business)} products, {steps} claim guides, {news} news, {len(kb.chunks)} chunks -> {OUT}")
+    print(f"OK: {len(products)} + {len(business)} products, {steps} claim guides, {news} news, {savings} savings passages, {len(kb.chunks)} chunks -> {OUT}")
 
 
 if __name__ == "__main__":

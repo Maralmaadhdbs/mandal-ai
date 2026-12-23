@@ -1,17 +1,18 @@
 // Hands-free conversation: listen -> transcribe -> answer -> speak -> listen again.
-// Uses ask(text, voice) and lastSpeech() from app.js.
+// Uses ask(text, voice) and lastSpeech() from app.js, Ear and onlySpeaker from ear.js.
 const Voice = (() => {
-  const SILENCE = 1500, MIN_SPEECH = 250, WAIT = 15000, MAX = 30000; // milliseconds
+  const SILENCE = 1400, WAIT = 15000, MAX = 30000; // milliseconds
   const MIC_ERRORS = {
     NotAllowedError: "Микрофон хаалттай байна. Хаягийн мөрний зүүн талын дүрс дээр дарж Microphone-ийг Allow болгоод хуудсаа дахин ачаална уу. Болохгүй бол Windows-ийн Settings › Privacy & security › Microphone-ийг асаана уу.",
     NotFoundError: "Микрофон олдсонгүй. Чихэвч эсвэл микрофоноо залгаад дахин дарна уу.",
     NotReadableError: "Микрофоныг өөр програм ашиглаж байна. Тэр програмаа хаагаад дахин дарна уу.",
   };
+  const UNREAD = "Хариултыг дуугаар уншиж чадсангүй. Дуу гаргах үнэгүй эрх түр дууссан байж магадгүй. Хариултаа дэлгэцээс уншаад, үргэлжлүүлэн ярьж болно.";
   const el = id => document.getElementById(id);
   const sleep = ms => new Promise(r => setTimeout(r, ms));
-  let ctx, mic, meter, on = false, turn = 0, stopPlaying = null;
+  let ctx, mic, meter, on = false, turn = 0, stopPlaying = null, sendNow = false;
 
-  const show = (state, text) => { el("voice").dataset.state = state; el("vtext").textContent = text; el("vskip").hidden = state !== "speak"; };
+  const show = (state, text) => { el("voice").dataset.state = state; el("vtext").textContent = text; el("vskip").hidden = state !== "speak"; el("vsend").hidden = state !== "listen"; };
 
   function level() {
     const data = new Float32Array(meter.fftSize);
@@ -49,22 +50,19 @@ const Voice = (() => {
     rec.ondataavailable = e => parts.push(e.data);
     rec.start();
     const quiet = captions();
-    const begin = performance.now();
-    let floor = 0.01, spoken = 0, last = 0, before = begin;
+    const begin = performance.now(), ear = Ear(begin);
+    sendNow = false;
     while (on && mine === turn) {
       await sleep(40);
       const now = performance.now(), v = level();
       el("vdot").style.transform = `scale(${1 + Math.min(v * 12, 1)})`;
-      // Once someone is talking, softer sounds still count as speech, so quiet word endings are not cut off.
-      if (v > (spoken > MIN_SPEECH ? Math.max(0.006, floor * 1.7) : Math.max(0.01, floor * 3))) { spoken += now - before; last = now; }
-      else if (spoken <= MIN_SPEECH) floor = floor * 0.95 + v * 0.05; // follow the room noise
-      before = now;
-      if (spoken > MIN_SPEECH && now - last > SILENCE) break;
-      if (spoken <= MIN_SPEECH && now - begin > WAIT) break;
+      ear.hear(v, now);
+      if (ear.spoken > MIN_SPEECH && (sendNow || now - ear.last > SILENCE)) break;
+      if (ear.spoken <= MIN_SPEECH && now - begin > WAIT) break;
       if (now - begin > MAX) break;
     }
     quiet(); rec.stop(); await ended;
-    return on && mine === turn && spoken > MIN_SPEECH ? new Blob(parts, { type: rec.mimeType }) : null;
+    return on && mine === turn && ear.spoken > MIN_SPEECH ? new Blob(parts, { type: rec.mimeType }) : null;
   }
 
   // Browsers record in different formats, so everything is sent as 16 kHz mono WAV.
@@ -72,7 +70,7 @@ const Voice = (() => {
     const audio = await ctx.decodeAudioData(await blob.arrayBuffer());
     const off = new OfflineAudioContext(1, Math.ceil(audio.duration * 16000), 16000), src = off.createBufferSource();
     src.buffer = audio; src.connect(off.destination); src.start();
-    const x = (await off.startRendering()).getChannelData(0), v = new DataView(new ArrayBuffer(44 + x.length * 2));
+    const x = onlySpeaker((await off.startRendering()).getChannelData(0), 16000), v = new DataView(new ArrayBuffer(44 + x.length * 2));
     const str = (at, s) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
     str(0, "RIFF"); v.setUint32(4, 36 + x.length * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true);
     v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 16000, true); v.setUint32(28, 32000, true);
@@ -130,7 +128,8 @@ const Voice = (() => {
         show("think", "Хариулт бэлдэж байна…");
         if (!await ask(text, true)) return stop();
         if (!on || mine !== turn) return;
-        await speak(mine);
+        try { await speak(mine); notice(""); }
+        catch { if (mine === turn) notice(UNREAD); } // the written answer is on the page, so the conversation goes on
         await sleep(200); // let the speaker fall silent before listening
       }
     } catch (e) { if (mine === turn) stop(e.message || "Дуут яриа тасарлаа. Дахин оролдоно уу."); }
@@ -139,7 +138,7 @@ const Voice = (() => {
   async function start() {
     try {
       ctx = new AudioContext(); // must be created by the click, otherwise browsers block sound
-      mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+      mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, voiceIsolation: true, channelCount: 1 } });
     } catch (e) { ctx?.close(); return notice(MIC_ERRORS[e.name] || `Микрофон нээгдсэнгүй (${e.name}).`); }
     meter = ctx.createAnalyser(); meter.fftSize = 1024; ctx.createMediaStreamSource(mic).connect(meter);
     on = true; notice(""); el("voice").hidden = false; el("mic").hidden = true; loop();
@@ -156,7 +155,7 @@ const Voice = (() => {
   async function init() {
     const health = await (await fetch("/api/health")).json();
     if (!health.voice || !navigator.mediaDevices || !window.MediaRecorder) return;
-    el("mic").hidden = false; el("mic").onclick = start; el("vstop").onclick = () => stop(); el("vskip").onclick = () => stopPlaying?.();
+    el("mic").hidden = false; el("mic").onclick = start; el("vstop").onclick = () => stop(); el("vskip").onclick = () => stopPlaying?.(); el("vsend").onclick = () => { sendNow = true; };
   }
   init().catch(() => {});
   return { stop };
