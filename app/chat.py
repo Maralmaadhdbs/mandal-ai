@@ -95,6 +95,12 @@ def plan_search(question: str, previous: set[int]) -> tuple[set[int], bool]:
     return (found, False) if found else (set(previous), bool(previous))
 
 
+def quoted(text: str) -> str:
+    """Contract text as shown to the customer: what scripts/ingest.py added to it is put in square brackets."""
+    text = re.sub(r"^(Хохирлын \d+% хүртэл дүнгээс хариуцах хэсгийг хасаж нөхөн төлбөр ОЛГОНО): ", r"[\1] ", text, flags=re.M)
+    return re.sub(r"\((\d+ цагаас илүү бол нийт \d+ ам\.доллар хүртэл)\)", r"[\1]", text)
+
+
 def numbered(n: int, title: str, text: str) -> str:
     return f'<document number="{n}" title="{title}">\n{text}\n</document>'
 
@@ -140,6 +146,8 @@ class ChatService:
         docs = "\n".join(numbered(i, f"{c.title} › {c.section}", c.text) for i, c in enumerate(chunks, first))
         contents.append({"role": "user", "parts": [
             {"text": f"Documents found for this question:\n{docs}"}, *([{"text": SPOKEN}] if voice else []),
+            # Earlier answers are kept without their marks, and the model would otherwise copy that style.
+            {"text": "Mark every fact with its document number, such as [3], even though earlier answers show no marks."},
             {"text": f"Customer: {question}"}]})
         return contents
 
@@ -221,7 +229,7 @@ class ChatService:
         """The answer as plain text to read aloud, signed so that /api/speak reads nothing but real answers.
 
         A signature works on every server process, also when another one gave the answer."""
-        text = re.sub(r"[*#|_`]+", " ", answer).strip()[:MAX_SPOKEN]
+        text = re.sub(r"[*#|_`\\]+", " ", answer).strip()[:MAX_SPOKEN]
         return {"text": text, "signature": self.sign(text)}
 
     def sign(self, text: str) -> str:
@@ -230,7 +238,8 @@ class ChatService:
     async def _generate(self, session: Session, question: str, chunks: list[Chunk], meta: dict,
                         voice: bool = False) -> AsyncIterator[dict]:
         contents = self.build_contents(session, question, chunks, voice)
-        documents = self.catalog_sources + [{"title": f"{c.title} › {c.section}", "url": c.url} for c in chunks]
+        documents = self.catalog_sources + [
+            {"title": f"{c.title} › {c.section}", "url": c.url, "passage": quoted(c.text) if c.kind == "contract" else ""} for c in chunks]
         evidence = self.catalog + [f"{c.title} {c.section} {c.text}" for c in chunks]
         customer = customer_numbers(question, *(t.question for t in session.turns))
         # An earlier answer may have repeated the customer's percentage to deny it, which does not make it a fact.
@@ -265,7 +274,11 @@ class ChatService:
         cited: OrderedDict[str, dict] = OrderedDict()
         for n in gate.cited:
             if 1 <= n <= len(documents):
-                cited.setdefault(documents[n - 1]["url"], documents[n - 1])
+                doc = documents[n - 1]
+                source = cited.setdefault(doc["url"], {"title": doc["title"], "url": doc["url"], "passages": []})
+                # Mandal's PDF is a summary and its site does not display the full contract, so the clause itself is sent along.
+                if (passage := doc.get("passage")) and passage not in source["passages"]:
+                    source["passages"].append(passage)
         meta.update(stop=stop, blocked=gate.blocked, cited=len(cited), **info)
         yield {"type": "sources", "sources": list(cited.values())[:4]}
 

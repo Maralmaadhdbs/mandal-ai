@@ -52,6 +52,7 @@ footer{width:min(100% - 3rem,56rem);margin:0 auto;padding-bottom:1.4rem}
 .bot{overflow-wrap:anywhere;line-height:1.65}.bot p,.bot ul,.bot ol{margin:0 0 .7rem}.bot ul,.bot ol{padding-left:1.5rem}.bot li{margin-bottom:.25rem}
 .table{overflow-x:auto;margin-bottom:.8rem}table{border-collapse:collapse}td,th{overflow-wrap:normal;border-bottom:1px solid var(--line);padding:.55rem 1rem .55rem 0;text-align:left;vertical-align:top}th{font-weight:600}
 .src{display:flex;flex-wrap:wrap;gap:.25rem 1rem;font-size:.95rem;color:var(--soft)}.src a{color:#a9b9ff;text-underline-offset:3px}
+.clause{margin-top:.5rem;font-size:.95rem;color:var(--soft)}.clause summary{cursor:pointer;color:#a9b9ff}.clause blockquote{margin:.6rem 0 0;padding-left:.9rem;border-left:2px solid #3d57c4;white-space:pre-line;overflow-wrap:anywhere}
 .wait{color:var(--soft)}.err,#vnote{color:var(--bad)}
 
 /* question box */

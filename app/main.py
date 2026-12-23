@@ -25,7 +25,8 @@ from .chat import ChatService  # noqa: E402  (reads the environment)
 from .gemini import ModelError  # noqa: E402
 
 STATIC = Path(__file__).parent / "static"
-PER_MINUTE = 60  # requests from one address; an office shares one, and a spoken turn takes three
+PER_MINUTE = 30  # requests from one address; an office shares one, and a spoken turn takes three
+PER_DAY = 400
 MAX_JSON = 1_000_000  # bytes, more than eight long past turns
 MAX_AUDIO = 2_000_000  # bytes, about a minute of 16 kHz WAV
 
@@ -38,14 +39,14 @@ async def lifespan(app: FastAPI):
         await app.state.chat.model.close()
 
 
-app = FastAPI(title="Мандал даатгалын AI зөвлөх", lifespan=lifespan)
+app = FastAPI(title="Мандал даатгалын AI зөвлөх", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 
 recent: defaultdict[str, deque] = defaultdict(deque)
 
 
-def too_many(request: Request) -> bool:
+def too_many(request: Request) -> str:
     """Keeps one visitor from using up the free quota for everyone. Counted per server process."""
     # Vercel sets this header itself; elsewhere a visitor could make it up.
     who = request.headers.get("x-forwarded-for", "") if os.getenv("VERCEL") else request.client.host if request.client else ""
@@ -53,21 +54,27 @@ def too_many(request: Request) -> bool:
     if len(recent) > 5000:
         recent.clear()
     times = recent[who]
-    while times and now - times[0] > 60:
+    while times and now - times[0] > 86400:
         times.popleft()
+    if len(times) >= PER_DAY:
+        return "Өнөөдрийн асуултын хязгаарт хүрлээ. Маргааш дахин оролдоно уу, эсвэл 7575-2000 руу залгана уу."
+    if sum(now - t < 60 for t in times) >= PER_MINUTE:
+        return "Хэт олон хүсэлт ирлээ. Нэг минутын дараа дахин оролдоно уу."
     times.append(now)
-    return len(times) > PER_MINUTE
+    return ""
 
 
 @app.middleware("http")
 async def limit(request: Request, call_next):
-    if request.method == "POST" and too_many(request):
-        return failed(429, "Хэт олон хүсэлт ирлээ. Нэг минутын дараа дахин оролдоно уу.")
+    if request.method == "POST" and (reason := too_many(request)):
+        return failed(429, reason)
     if request.method == "POST" and request.url.path != "/api/transcribe":  # that one counts while reading
         size = request.headers.get("content-length", "")
         if not size.isdigit() or int(size) > MAX_JSON:
             return failed(413, "Хүсэлт хэт урт байна.")
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers.update({"X-Frame-Options": "DENY", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin"})
+    return response
 
 
 @app.exception_handler(RequestValidationError)

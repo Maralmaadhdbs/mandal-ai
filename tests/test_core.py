@@ -194,6 +194,18 @@ def test_answer_streams_with_source_and_blocks_invented_price():
     assert done["meta"]["blocked"] == [33000] and [s["url"][-11:] for s in done["sources"]] == ["/products/5"]
 
 
+def test_cited_contract_clause_is_sent_with_its_link():
+    service = service_with(FakeGemini())
+    question = "Зогсоолд машин шүргүүлсэн, камерын бичлэг байхгүй бол төлөх үү?"
+    chunks = service.index.gather(question, products={1}, k=9)
+    n = len(service.catalog) + 1 + next(i for i, c in enumerate(chunks) if "камерын бичлэг байхгүй" in c.text)
+    service = service_with(FakeGemini([f"Тийм, 50% хүртэл [{n}]."]))
+    source = ask(service, question)[-1]["sources"][0]
+    assert "камерын бичлэг байхгүй" in source["passages"][0] and source["url"].endswith(".pdf")
+    assert "[Хохирлын 50% хүртэл" in source["passages"][0]  # our own addition is not passed off as contract text
+    assert "Mark every fact" in json.dumps(service.model and service.build_contents(service.session(None)[1], question, chunks))
+
+
 def test_follow_up_keeps_product_history_and_stable_prefix():
     fake = FakeGemini(["За."])
     service = service_with(fake)
@@ -396,6 +408,13 @@ def test_one_visitor_cannot_use_up_the_quota(monkeypatch):
     with TestClient(main.app) as http:
         codes = [http.post("/api/chat", json={"message": "Сайн уу"}).status_code for _ in range(4)]
         assert codes == [200, 200, 200, 429] and http.get("/api/health").status_code == 200
+        main.recent.clear()
+        monkeypatch.setattr(main, "PER_MINUTE", 99)
+        monkeypatch.setattr(main, "PER_DAY", 2)
+        replies = [http.post("/api/chat", json={"message": "Сайн уу"}) for _ in range(3)]
+        assert [r.status_code for r in replies] == [200, 200, 429] and "Өнөөдрийн" in replies[2].text
+        assert http.get("/openapi.json").status_code == http.get("/docs").status_code == 404
+        assert http.get("/").headers["x-frame-options"] == "DENY"
     main.recent.clear()
 
 

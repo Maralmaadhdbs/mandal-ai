@@ -17,7 +17,7 @@ const NEXT = svg('<path d="m10 6 6 6-6 6"/>');
 
 // --- text -----------------------------------------------------------------
 const esc = s => s.replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const inline = s => esc(s).replace(/&lt;br\s*\/?&gt;/gi, "<br>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|\s)\*([^*\s][^*]*)\*(?=\s|$)/g, "$1<i>$2</i>");
+const inline = s => esc(s).replace(/\\([*_#|`])/g, (_, c) => `&#${c.charCodeAt()};`).replace(/&lt;br\s*\/?&gt;/gi, "<br>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(^|\s)\*([^*\s][^*]*)\*(?=\s|$)/g, "$1<i>$2</i>");
 function render(md) { // small Markdown subset; everything is escaped first
   let out = "", list = "", table = [];
   const closeList = () => { if (list) { out += `</${list}>`; list = ""; } };
@@ -132,6 +132,13 @@ function draw(t) {
     const s = document.createElement("div"); s.className = "src"; s.append("Эх сурвалж:");
     links.forEach(x => { const a = document.createElement("a"); a.href = x.url; a.target = "_blank"; a.rel = "noopener"; a.textContent = x.title; s.append(a); });
     t.el.append(s);
+    const clauses = links.flatMap(x => x.passages || []);
+    if (clauses.length) {
+      const d = document.createElement("details"), h = document.createElement("summary"); d.className = "clause"; h.textContent = "Ашигласан гэрээний заалтыг унших"; d.append(h);
+      if (clauses.some(x => /\[\D|\[\d+ цаг/.test(x))) d.append("Дөрвөлжин хаалтан доторхыг ойлгомжтой болгох гэж нэмсэн.");
+      clauses.forEach(x => { const p = document.createElement("blockquote"); p.textContent = x; d.append(p); });
+      t.el.append(d);
+    }
   }
   down();
 }
